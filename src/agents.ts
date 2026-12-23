@@ -40,4 +40,9 @@ export class AgentRegistry {
   list(): Agent[] {
     return [...this.agents.values()].map((agent) => ({ ...agent }));
   }
+
+  get(id: string): Agent | undefined {
+    const agent = [...this.agents.values()].find((candidate) => candidate.id === id);
+    return agent ? { ...agent } : undefined;
+  }
 }

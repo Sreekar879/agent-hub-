@@ -4,7 +4,9 @@
   "private": true,
   "description": "A local agent coordination service built one tested feature at a time",
   "type": "module",
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "npm run build && node --watch dist/src/index.js",
     "build": "tsc -p tsconfig.json",
@@ -15,6 +17,10 @@
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.2",
     "typescript": "~5.9.3"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
   }
 }

@@ -1,6 +1,11 @@
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { AgentRegistry, RequestError } from './agents.js';
 import { readJson } from './body.js';
+import { attachRealtime } from './realtime.js';
+
+export interface AppServer extends Server {
+  closeRealtime: () => void;
+}
 
 function json(response: ServerResponse, status: number, body: object, head: boolean): void {
   const payload = JSON.stringify(body);
@@ -13,9 +18,9 @@ function json(response: ServerResponse, status: number, body: object, head: bool
 }
 
 /** Create an HTTP server without opening a port, so tests own its lifecycle. */
-export function createApp(): Server {
+export function createApp(): AppServer {
   const agents = new AgentRegistry();
-  return createServer((request, response) => {
+  const server = createServer((request, response) => {
     const pathname = (request.url ?? '/').split('?')[0];
     const head = request.method === 'HEAD';
 
@@ -52,5 +57,7 @@ export function createApp(): Server {
     }
 
     json(response, 200, { status: 'ok', service: 'agent-hub' }, head);
-  });
+  }) as AppServer;
+  server.closeRealtime = attachRealtime(server, agents);
+  return server;
 }

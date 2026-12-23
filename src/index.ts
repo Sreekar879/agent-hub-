@@ -18,6 +18,7 @@ try {
   const shutdown = (): void => {
     if (stopping) return;
     stopping = true;
+    server.closeRealtime();
     const deadline = setTimeout(() => server.closeAllConnections(), 5000);
     deadline.unref();
     server.close(() => clearTimeout(deadline));
