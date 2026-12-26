@@ -43,7 +43,7 @@ test('HEAD /health returns headers without a body', async (t) => {
 
 test('unknown paths return JSON 404', async (t) => {
   const url = await start(t);
-  for (const path of ['/', '/unknown', '/health/extra']) {
+  for (const path of ['/index.html', '/unknown', '/health/extra', '/src/server.ts', '/%2e%2e/package.json']) {
     const response = await fetch(`${url}${path}`);
     assert.equal(response.status, 404);
     assert.deepEqual(await response.json(), { error: 'Not found' });
@@ -172,4 +172,23 @@ test('registrations are isolated per server instance', async (t) => {
   assert.equal(response.status, 201);
   await response.text();
   assert.deepEqual(await (await fetch(second + '/agents')).json(), { agents: [] });
+});
+
+test('dashboard serves only public assets with browser protections and HEAD support', async (t) => {
+  const url = await start(t);
+  for (const [path, type] of [['/', 'text/html'], ['/dashboard.css', 'text/css'], ['/dashboard.js', 'text/javascript']]) {
+    const response = await fetch(`${url}${path}`);
+    assert.equal(response.status, 200);
+    assert.ok(response.headers.get('content-type')?.startsWith(type!));
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.match(response.headers.get('content-security-policy')!, /frame-ancestors 'none'/);
+    assert.ok((await response.text()).length > 0);
+    const head = await fetch(`${url}${path}`, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+    const post = await fetch(`${url}${path}`, { method: 'POST' });
+    assert.equal(post.status, 405);
+    assert.equal(post.headers.get('allow'), 'GET, HEAD');
+    await post.text();
+  }
 });

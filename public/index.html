@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agent Hub · Workspace</title>
+  <link rel="stylesheet" href="/dashboard.css">
+  <script src="/dashboard.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="/" aria-label="Agent Hub home"><span class="brand-icon">a<span>h</span></span> Agent Hub</a>
+    <p class="nav-label">WORKSPACE</p>
+    <nav aria-label="Workspace"><a class="active" href="#overview">Overview</a><a href="#tasks">Tasks</a><a href="#agents">Agents</a><a href="#messages">Message history</a></nav>
+    <div class="sidebar-bottom"><span class="local-label">LOCAL WORKSPACE</span><p>Coordination, made visible.</p><small>Agents · Tasks · Messages</small></div>
+  </aside>
+  <main id="overview">
+    <header class="topbar"><span>Workspace <span class="slash">/</span> <strong>Overview</strong></span><span class="tag">LOCAL</span></header>
+    <section class="page-heading"><div><p class="eyebrow">YOUR COORDINATION DESK</p><h1>Workspace overview</h1><p class="muted">Keep track of your agents and the work between them.</p></div><button id="open-task" class="primary" disabled>＋ Create task</button></section>
+    <div class="sync-row"><span id="sync-status" role="status" aria-live="polite">Loading workspace…</span><button id="refresh" class="text-button">Refresh now</button></div>
+    <p id="connection-error" class="error-banner" role="alert" hidden></p>
+    <section class="stats" aria-label="Workspace statistics">
+      <article class="stat"><span>Registered agents</span><strong id="agent-count">—</strong><small>Available for assignment</small></article>
+      <article class="stat"><span>Active tasks</span><strong id="active-count">—</strong><small>Pending and running</small></article>
+      <article class="stat"><span>Completed tasks</span><strong id="completed-count">—</strong><small>Work marked complete</small></article>
+      <article class="stat"><span>Recent messages</span><strong id="message-count">—</strong><small>Latest 100 accepted messages</small></article>
+    </section>
+    <div class="workspace-grid">
+      <section class="panel tasks-panel" id="tasks"><div class="panel-heading"><div><h2>Task board</h2><p>Assignments and progress, in one place.</p></div><label class="filter-label"><span class="sr-only">Filter tasks</span><select id="task-filter"><option value="all">All statuses</option><option value="pending">Pending</option><option value="running">Running</option><option value="completed">Completed</option><option value="failed">Failed</option></select></label></div><div id="task-list" class="task-list"><p class="empty">Loading tasks…</p></div></section>
+      <section class="panel" id="agents"><div class="panel-heading"><div><h2>Your agents</h2><p>Registered in this workspace.</p></div><span class="panel-marker">TEAM</span></div><div id="agent-list"><p class="empty">Loading agents…</p></div><p class="panel-note">Registration does not indicate a live connection.</p></section>
+    </div>
+    <section class="panel messages-panel" id="messages"><div class="panel-heading"><div><h2>Message history</h2><p>Recent handoffs between agents.</p></div><span class="panel-marker">ACTIVITY</span></div><div id="message-list"><p class="empty">Loading messages…</p></div><p class="panel-note">Accepted for sending · not confirmation of recipient processing.</p></section>
+    <footer>Agent Hub <span>Built for local agent coordination.</span></footer>
+  </main>
+  <dialog id="task-dialog" aria-labelledby="dialog-title">
+    <form id="task-form"><div class="dialog-heading"><div><p class="eyebrow">NEW ASSIGNMENT</p><h2 id="dialog-title">Create a task</h2></div><button id="close-dialog" type="button" aria-label="Close task form" class="icon-button">×</button></div>
+      <p class="muted">Assign work to a registered agent. New tasks start pending.</p>
+      <label for="task-title">Task title</label><input id="task-title" name="title" required maxlength="200" placeholder="What needs to get done?">
+      <label for="task-agent">Assign to</label><select id="task-agent" name="agentId" required></select>
+      <p id="form-error" role="alert" class="form-error" hidden></p>
+      <div class="dialog-actions"><button id="cancel-task" type="button" class="secondary">Cancel</button><button id="submit-task" class="primary" type="submit">Create task</button></div>
+    </form>
+  </dialog>
+  <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
+</body>
+</html>
