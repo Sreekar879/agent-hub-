@@ -3,10 +3,12 @@ import { createApp } from './server.js';
 
 try {
   const { host, port } = readConfig();
-  const server = createApp();
+  const server = createApp({ databasePath: process.env.DATABASE_PATH ?? 'data/agent-hub.sqlite' });
 
   server.once('error', (error: NodeJS.ErrnoException) => {
     console.error(`Failed to start Agent Hub: ${error.code ?? error.message}`);
+    server.closeRealtime();
+    server.closeStorage();
     process.exitCode = 1;
   });
 

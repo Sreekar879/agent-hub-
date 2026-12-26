@@ -3,13 +3,13 @@
 A small, local agent coordination project built incrementally in TypeScript.
 
 Inspired by Agent Relay's coordination use case, this is an independent implementation,
-not a fork. The service currently provides an HTTP foundation, in-memory agent
+not a fork. The service currently provides an HTTP foundation, persistent agent
 registration, live WebSocket messaging, and task assignment/status tracking.
 Agents must perform the work themselves; the hub does not execute tasks.
 
 ## Run locally
 
-Requires Node.js 22 or newer and npm. The WebSocket transport uses `ws`; no API keys are needed.
+Requires Node.js 22.13 or newer and npm. The WebSocket transport uses `ws`; no API keys are needed.
 
 ```sh
 npm ci
@@ -46,10 +46,11 @@ run `npm run build` in a second terminal to trigger a restart.
 ```text
 src/config.ts       Validated environment configuration
 src/server.ts       HTTP routes; no port opened on import
-src/agents.ts       In-memory agent registry and registration validation
+src/agents.ts       SQLite-backed agent registry and registration validation
 src/body.ts         Bounded JSON request parsing
 src/realtime.ts     WebSocket identity binding and direct message routing
-src/tasks.ts        In-memory assignments and validated task transitions
+src/tasks.ts        SQLite-backed assignments and validated task transitions
+src/storage.ts      Schema initialization and prepared SQLite statements
 src/index.ts        Process startup and shutdown
 tests/              Configuration and real HTTP integration tests
 .github/workflows/  CI checks on pull requests and main
@@ -66,8 +67,8 @@ separately in GitHub if merges should be technically blocked on failing checks.
 1. Foundation: TypeScript, health endpoint, tests, CI (complete).
 2. Agent registration and listing (complete).
 3. WebSocket connections and message delivery (complete).
-4. Task assignment and validated status transitions (this PR).
-5. SQLite persistence and restart tests.
+4. Task assignment and validated status transitions (complete).
+5. SQLite persistence and restart tests (this PR).
 6. Two simulated agents completing a workflow.
 
 ## Register and list agents
@@ -94,8 +95,8 @@ the original capitalization is retained. Only the `name` field is accepted.
 | 405 | Unsupported method (Allow lists supported methods) |
 
 Failures return `{"error":"<description>"}`. Registration assigns an identity only;
-it does not establish a live connection or run an AI model. Records disappear on
-server restart. Persistence is task 5. The local API has no authentication.
+it does not establish a live connection or run an AI model. Records persist across
+server restarts in the configured SQLite database. The local API has no authentication.
 
 ## Connect agents and send messages
 
@@ -128,12 +129,13 @@ The recipient receives:
 
 The sender receives `{"type":"sent","messageId":"..."}` after the server writes
 the message to the recipient socket. This is **not** proof that the receiving agent
-processed the message. There are no automatic retries, offline queues, or message history.
+processed the message. There are no automatic retries or offline queues. Accepted messages are persisted
+before forwarding; GET /messages exposes their history.
 The server assigns `from`; clients cannot override it or switch identities on a bound socket.
 
 Errors have the form `{"type":"error","code":"RECIPIENT_OFFLINE","message":"..."}`.
 Other codes include `CONNECT_REQUIRED`, `AGENT_NOT_FOUND`, `ALREADY_CONNECTED`,
-`INVALID_MESSAGE`, `RECIPIENT_BUSY`, and `DELIVERY_FAILED`.
+`INVALID_MESSAGE`, `RECIPIENT_BUSY`, `DELIVERY_FAILED`, and `STORAGE_ERROR`.
 Message content must be nonblank and at most 4096 UTF-8 bytes. Frames exceeding
 16 KiB close the socket (1009); binary frames are rejected. Connections without an
 identity close with 1008, and server shutdown closes peers with 1001.
@@ -223,5 +225,51 @@ Rejected updates leave the saved task unchanged.
 This API records assignments and progress; it does not send task notifications,
 launch agents, or prove that work was performed. Clients can poll GET /tasks and
 report progress through PATCH. As with the other local APIs, any caller can make
-updates; agent IDs are not authentication. Task records are in memory and disappear
-on restart. SQLite persistence remains task 5.
+updates; agent IDs are not authentication. Task records persist in SQLite across restarts, including assignments and terminal states.
+
+
+## SQLite persistence and message history
+
+`npm start` uses `data/agent-hub.sqlite` relative to the working directory. Parent
+folders are created automatically; `data/` is gitignored. Select another file with:
+
+```sh
+DATABASE_PATH=/path/to/agent-hub.sqlite npm start
+```
+
+Use `DATABASE_PATH=:memory:` for a disposable server. Programmatic `createApp()`
+also defaults to an isolated in-memory database; pass `{ databasePath: filename }`
+for persistence. The built-in `node:sqlite` API requires Node 22.13+ without flags;
+some Node releases print an experimental SQLite warning.
+
+Agents, task state, and accepted message history use a versioned SQLite schema,
+foreign keys, case-insensitive unique agent names, WAL journaling, and FULL
+synchronous writes. Mutations read from SQLite rather than an in-memory cache.
+Task updates compare the previous status and assignee when writing so stale
+updates cannot overwrite changed state. Each committed write survives process
+restart; unsupported future schema versions and invalid databases cause startup
+to fail rather than silently resetting data.
+
+```sh
+curl http://127.0.0.1:3000/messages
+curl 'http://127.0.0.1:3000/messages?limit=20'
+```
+
+GET (or HEAD) `/messages` returns `{"messages":[...]}` containing the latest 100
+accepted messages by default, in acceptance order, oldest first. `limit` accepts
+integers from 1 through 100. Other or repeated query parameters return 400;
+unsupported methods return 405. History contains the same fields as live message
+events. This is a bounded recent-history view, not an export or pagination API.
+
+A message is recorded after validation and online-recipient checks, before the
+socket write. A failed database write produces `STORAGE_ERROR` and prevents
+forwarding. `sent` means the message was persisted and the socket write succeeded,
+not that the recipient processed it. A crash between persistence and delivery can
+leave an accepted history record that was never delivered; there is no replay or
+exactly-once delivery guarantee. Rejected/offline messages are not recorded.
+
+Connections reset on restart: clients reconnect using their existing registered
+IDs. Running tasks retain their status; the server does not automatically resume
+or retry their work. Data has no automatic retention policy. For a simple backup,
+stop the server cleanly before copying the database; do not copy only the main
+SQLite file while the server is writing because committed data may still be in WAL.

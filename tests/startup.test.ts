@@ -12,7 +12,7 @@ const entry = fileURLToPath(new URL('../src/index.js', import.meta.url));
 async function expectStartupFailure(port: string, message: RegExp): Promise<void> {
   await assert.rejects(
     exec(process.execPath, [entry], {
-      env: { ...process.env, PORT: port },
+      env: { ...process.env, PORT: port, DATABASE_PATH: ':memory:' },
       timeout: 5000,
     }),
     (error: unknown) => {

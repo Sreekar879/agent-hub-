@@ -3,9 +3,11 @@ import { AgentRegistry, RequestError } from './agents.js';
 import { readJson } from './body.js';
 import { attachRealtime } from './realtime.js';
 import { TaskRegistry } from './tasks.js';
+import { Storage } from './storage.js';
 
 export interface AppServer extends Server {
   closeRealtime: () => void;
+  closeStorage: () => void;
 }
 
 function json(response: ServerResponse, status: number, body: object, head: boolean): void {
@@ -19,73 +21,99 @@ function json(response: ServerResponse, status: number, body: object, head: bool
 }
 
 /** Create an HTTP server without opening a port, so tests own its lifecycle. */
-export function createApp(): AppServer {
-  const agents = new AgentRegistry();
+export function createApp(options: { databasePath?: string } = {}): AppServer {
+  const storage = new Storage(options.databasePath);
+  const agents = new AgentRegistry(storage);
   const tasks = new TaskRegistry(agents);
   const server = createServer((request, response) => {
     const pathname = (request.url ?? '/').split('?')[0];
     const head = request.method === 'HEAD';
 
-    const taskMatch = pathname?.match(/^\/tasks\/([^/]+)$/);
-    if (pathname === '/tasks' || taskMatch) {
-      const id = taskMatch?.[1];
-      const handle = async (): Promise<void> => {
-        if (request.method === 'GET' || head) {
-          json(response, 200, id ? { task: tasks.get(id) } : { tasks: tasks.list() }, head);
-        } else if (request.method === 'POST' && !id) {
-          const task = tasks.create(await readJson(request));
-          response.setHeader('Location', `/tasks/${task.id}`);
-          json(response, 201, { task }, false);
-        } else if (request.method === 'PATCH' && id) {
-          json(response, 200, { task: tasks.update(id, await readJson(request)) }, false);
-        } else {
-          response.setHeader('Allow', id ? 'GET, HEAD, PATCH' : 'GET, HEAD, POST');
-          json(response, 405, { error: 'Method not allowed' }, head);
+    try {
+      if (pathname === '/messages') {
+        if (request.method !== 'GET' && !head) {
+          response.setHeader('Allow', 'GET, HEAD');
+          json(response, 405, { error: 'Method not allowed' }, false);
+          return;
         }
-      };
-      void handle().catch((error: unknown) => {
-        if (response.destroyed) return;
-        const expected = error instanceof RequestError;
-        json(response, expected ? error.status : 500,
-          { error: expected ? error.message : 'Internal server error' }, head);
-      });
-      return;
-    }
-
-    if (pathname === '/agents') {
-      if (request.method === 'GET' || head) {
-        json(response, 200, { agents: agents.list() }, head);
-      } else if (request.method === 'POST') {
-        void readJson(request)
-          .then((body) => {
-            json(response, 201, { agent: agents.register(body) }, false);
-          })
-          .catch((error: unknown) => {
-            if (response.destroyed) return;
-            const expected = error instanceof RequestError;
-            json(response, expected ? error.status : 500,
-              { error: expected ? error.message : 'Internal server error' }, false);
-          });
-      } else {
-        response.setHeader('Allow', 'GET, HEAD, POST');
-        json(response, 405, { error: 'Method not allowed' }, false);
+        const params = new URLSearchParams((request.url ?? '').split('?')[1]);
+        const raw = params.get('limit') ?? '100';
+        if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > 100 ||
+            [...params.keys()].some((key) => key !== 'limit') || params.getAll('limit').length > 1) {
+          throw new RequestError(400, 'Use limit between 1 and 100; no other query parameters are supported');
+        }
+        json(response, 200, { messages: storage.messages(Number(raw)) }, head);
+        return;
       }
-      return;
-    }
 
-    if (pathname !== '/health') {
-      json(response, 404, { error: 'Not found' }, head);
-      return;
-    }
+      const taskMatch = pathname?.match(/^\/tasks\/([^/]+)$/);
+      if (pathname === '/tasks' || taskMatch) {
+        const id = taskMatch?.[1];
+        const handle = async (): Promise<void> => {
+          if (request.method === 'GET' || head) {
+            json(response, 200, id ? { task: tasks.get(id) } : { tasks: tasks.list() }, head);
+          } else if (request.method === 'POST' && !id) {
+            const task = tasks.create(await readJson(request));
+            response.setHeader('Location', `/tasks/${task.id}`);
+            json(response, 201, { task }, false);
+          } else if (request.method === 'PATCH' && id) {
+            json(response, 200, { task: tasks.update(id, await readJson(request)) }, false);
+          } else {
+            response.setHeader('Allow', id ? 'GET, HEAD, PATCH' : 'GET, HEAD, POST');
+            json(response, 405, { error: 'Method not allowed' }, head);
+          }
+        };
+        void handle().catch((error: unknown) => {
+          if (response.destroyed) return;
+          const expected = error instanceof RequestError;
+          json(response, expected ? error.status : 500,
+            { error: expected ? error.message : 'Internal server error' }, head);
+        });
+        return;
+      }
 
-    if (request.method !== 'GET' && !head) {
-      response.setHeader('Allow', 'GET, HEAD');
-      json(response, 405, { error: 'Method not allowed' }, false);
-      return;
-    }
+      if (pathname === '/agents') {
+        if (request.method === 'GET' || head) {
+          json(response, 200, { agents: agents.list() }, head);
+        } else if (request.method === 'POST') {
+          void readJson(request)
+            .then((body) => {
+              json(response, 201, { agent: agents.register(body) }, false);
+            })
+            .catch((error: unknown) => {
+              if (response.destroyed) return;
+              const expected = error instanceof RequestError;
+              json(response, expected ? error.status : 500,
+                { error: expected ? error.message : 'Internal server error' }, false);
+            });
+        } else {
+          response.setHeader('Allow', 'GET, HEAD, POST');
+          json(response, 405, { error: 'Method not allowed' }, false);
+        }
+        return;
+      }
 
-    json(response, 200, { status: 'ok', service: 'agent-hub' }, head);
+      if (pathname !== '/health') {
+        json(response, 404, { error: 'Not found' }, head);
+        return;
+      }
+
+      if (request.method !== 'GET' && !head) {
+        response.setHeader('Allow', 'GET, HEAD');
+        json(response, 405, { error: 'Method not allowed' }, false);
+        return;
+      }
+
+      json(response, 200, { status: 'ok', service: 'agent-hub' }, head);
+    } catch (error: unknown) {
+      if (response.destroyed) return;
+      const expected = error instanceof RequestError;
+      json(response, expected ? error.status : 500,
+        { error: expected ? error.message : 'Internal server error' }, head);
+    }
   }) as AppServer;
   server.closeRealtime = attachRealtime(server, agents);
+  server.closeStorage = () => storage.close();
+  server.once('close', server.closeStorage);
   return server;
 }

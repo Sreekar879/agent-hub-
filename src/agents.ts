@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Storage } from './storage.js';
 
 export interface Agent {
   id: string;
@@ -13,9 +14,9 @@ export class RequestError extends Error {
   }
 }
 
-/** Per-server, in-memory registration; persistence is a later milestone. */
+/** Validated agent registration backed by SQLite. */
 export class AgentRegistry {
-  private readonly agents = new Map<string, Agent>();
+  constructor(readonly storage = new Storage()) {}
 
   register(input: unknown): Agent {
     if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -28,21 +29,18 @@ export class AgentRegistry {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) {
       throw new RequestError(400, 'Name must be 1–64 letters, digits, underscores or hyphens, starting with a letter or digit');
     }
-    const key = name.toLowerCase();
-    if (this.agents.has(key)) {
+    const agent: Agent = { id: randomUUID(), name, createdAt: new Date().toISOString() };
+    if (!this.storage.addAgent(agent)) {
       throw new RequestError(409, 'An agent with that name is already registered');
     }
-    const agent: Agent = { id: randomUUID(), name, createdAt: new Date().toISOString() };
-    this.agents.set(key, agent);
     return { ...agent };
   }
 
   list(): Agent[] {
-    return [...this.agents.values()].map((agent) => ({ ...agent }));
+    return this.storage.agents();
   }
 
   get(id: string): Agent | undefined {
-    const agent = [...this.agents.values()].find((candidate) => candidate.id === id);
-    return agent ? { ...agent } : undefined;
+    return this.storage.agent(id);
   }
 }
