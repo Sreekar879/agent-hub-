@@ -9,8 +9,9 @@ import { createApp } from '../src/server.js';
 const statuses: TaskStatus[] = ['pending', 'running', 'completed', 'failed'];
 for (const from of statuses) {
   for (const to of statuses) {
-    test(`task transition ${from} -> ${to}`, () => {
+    test(`task transition ${from} -> ${to}`, (t) => {
       const agents = new AgentRegistry();
+      t.after(() => agents.storage.close());
       const agent = agents.register({ name: 'worker' });
       const tasks = new TaskRegistry(agents);
       const task = tasks.create({ title: 'Research', agentId: agent.id });

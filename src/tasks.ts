@@ -19,10 +19,8 @@ function object(input: unknown): Record<string, unknown> {
   return input as Record<string, unknown>;
 }
 
-/** In-memory task state. Mutations validate fully before changing a record. */
+/** Persistent task state. Mutations validate fully before changing a record. */
 export class TaskRegistry {
-  private readonly tasks = new Map<string, Task>();
-
   constructor(private readonly agents: AgentRegistry) {}
 
   private requireAgent(value: unknown): string {
@@ -47,22 +45,23 @@ export class TaskRegistry {
       id: randomUUID(), title: body.title.trim(), agentId, status: 'pending',
       createdAt: timestamp, updatedAt: timestamp,
     };
-    this.tasks.set(task.id, task);
+    this.agents.storage.addTask(task);
     return { ...task };
   }
 
   list(): Task[] {
-    return [...this.tasks.values()].map((task) => ({ ...task }));
+    return this.agents.storage.tasks();
   }
 
   get(id: string): Task {
-    const task = this.tasks.get(id);
+    const task = this.agents.storage.task(id);
     if (!task) throw new RequestError(404, 'Task not found');
     return { ...task };
   }
 
   update(id: string, input: unknown): Task {
-    const task = this.get(id);
+    const previous = this.get(id);
+    const task = { ...previous };
     const body = object(input);
     const keys = Object.keys(body);
     if (keys.length !== 1 || !keys.every((key) => ['status', 'agentId'].includes(key))) {
@@ -83,7 +82,9 @@ export class TaskRegistry {
       task.status = status;
     }
     task.updatedAt = new Date().toISOString();
-    this.tasks.set(id, task);
+    if (!this.agents.storage.updateTask(task, previous)) {
+      throw new RequestError(409, 'Task changed; fetch it again before retrying');
+    }
     return { ...task };
   }
 }
