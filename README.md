@@ -7,6 +7,52 @@ not a fork. The service currently provides an HTTP foundation, persistent agent
 registration, live WebSocket messaging, and task assignment/status tracking.
 Agents must perform the work themselves; the hub does not execute tasks.
 
+## Run the complete demo
+
+Requires Node.js 22.13+ and npm. From the project directory:
+
+```sh
+npm ci
+npm run demo
+```
+
+The demo starts its own local server on an available port, registers two simulated
+agents, and assigns each a task. No API keys, external services, or separately
+running server are needed.
+
+1. The researcher analyzes four fixed sample build outcomes (three passed, one failed).
+2. It sends its findings to the writer through a real WebSocket connection.
+3. The writer creates a summary from the received data and sends it back.
+4. Both agents report `running` and `completed` through the task API.
+5. The demo closes the clients/server, reopens SQLite, and verifies two completed
+   tasks and both messages.
+
+The final output includes:
+
+```text
+Summary: 3 of 4 sample builds passed (75% success).
+Verified after reopening SQLite: 2 completed tasks, 2 messages.
+Demo complete. Server and clients stopped; the database is saved.
+```
+
+Each run prints a fresh `data/demo-<UUID>.sqlite` path. Repeated runs are isolated
+from one another and from `data/agent-hub.sqlite`. To inspect a saved demo using
+the existing API, copy the printed path:
+
+```sh
+DATABASE_PATH='/absolute/path/from/demo-output.sqlite' npm start
+# In another terminal:
+curl http://127.0.0.1:3000/agents
+curl http://127.0.0.1:3000/tasks
+curl http://127.0.0.1:3000/messages
+```
+
+These agents are deterministic TypeScript functions, not AI models. Their work
+runs in the demo client; the hub provides registration, routing, task tracking,
+and persistence. The 75% is a result for the four sample builds, not a benchmark
+of Agent Hub. Failures produce a nonzero exit code; waits are bounded and resources
+are closed. Demo databases remain under the gitignored `data/` directory.
+
 ## Run locally
 
 Requires Node.js 22.13 or newer and npm. The WebSocket transport uses `ws`; no API keys are needed.
@@ -51,6 +97,9 @@ src/body.ts         Bounded JSON request parsing
 src/realtime.ts     WebSocket identity binding and direct message routing
 src/tasks.ts        SQLite-backed assignments and validated task transitions
 src/storage.ts      Schema initialization and prepared SQLite statements
+src/demo.ts         Two-agent workflow and saved-result verification
+src/demo-client.ts  Buffered WebSocket client used by the demo
+src/demo-cli.ts     Standalone demo command
 src/index.ts        Process startup and shutdown
 tests/              Configuration and real HTTP integration tests
 .github/workflows/  CI checks on pull requests and main
@@ -68,8 +117,8 @@ separately in GitHub if merges should be technically blocked on failing checks.
 2. Agent registration and listing (complete).
 3. WebSocket connections and message delivery (complete).
 4. Task assignment and validated status transitions (complete).
-5. SQLite persistence and restart tests (this PR).
-6. Two simulated agents completing a workflow.
+5. SQLite persistence and restart tests (complete).
+6. Two simulated agents completing a workflow (this PR).
 
 ## Register and list agents
 
