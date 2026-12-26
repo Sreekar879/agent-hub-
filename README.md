@@ -87,6 +87,30 @@ The server binds to `127.0.0.1` for local development. Stop it with Ctrl+C.
 `npm run dev` builds once and watches the compiled JavaScript; after editing TypeScript,
 run `npm run build` in a second terminal to trigger a restart.
 
+## Browser dashboard
+
+Open http://127.0.0.1:3000/ after starting the server. The dashboard shows registered
+agents, task counts and status filters, and the latest 100 accepted messages
+(newest first). It refreshes every five seconds while the tab is visible; use
+**Refresh now** for an immediate update. Registered agents may be offline.
+
+Use **Create task** to assign a pending task to a registered agent. The hub records
+the assignment; agents still execute work and report status through the API.
+Run the demo and start the server with its saved database to explore populated
+views. Refresh errors preserve the last loaded data and display a stale-data notice.
+
+Browser checks run separately from the backend tests:
+
+```sh
+npx playwright install chromium
+npm run test:ui
+# Alternatively, use an installed Google Chrome:
+PLAYWRIGHT_CHANNEL=chrome npm run test:ui
+```
+
+The browser tests use a disposable in-memory server on port 3017. CI runs both
+backend and browser checks on Node 22 and 24.
+
 ## Layout
 
 ```text

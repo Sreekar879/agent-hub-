@@ -3,6 +3,7 @@ import { AgentRegistry, RequestError } from './agents.js';
 import { readJson } from './body.js';
 import { attachRealtime } from './realtime.js';
 import { TaskRegistry } from './tasks.js';
+import { serveDashboard } from './dashboard.js';
 import { Storage } from './storage.js';
 
 export interface AppServer extends Server {
@@ -30,6 +31,7 @@ export function createApp(options: { databasePath?: string } = {}): AppServer {
     const head = request.method === 'HEAD';
 
     try {
+      if (serveDashboard(pathname ?? '/', request, response)) return;
       if (pathname === '/messages') {
         if (request.method !== 'GET' && !head) {
           response.setHeader('Allow', 'GET, HEAD');
