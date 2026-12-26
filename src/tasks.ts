@@ -1,0 +1,89 @@
+import { randomUUID } from 'node:crypto';
+import { AgentRegistry, RequestError } from './agents.js';
+
+export type TaskStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export interface Task {
+  id: string;
+  title: string;
+  agentId: string;
+  status: TaskStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function object(input: unknown): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new RequestError(400, 'Expected a JSON object');
+  }
+  return input as Record<string, unknown>;
+}
+
+/** In-memory task state. Mutations validate fully before changing a record. */
+export class TaskRegistry {
+  private readonly tasks = new Map<string, Task>();
+
+  constructor(private readonly agents: AgentRegistry) {}
+
+  private requireAgent(value: unknown): string {
+    if (typeof value !== 'string' || !value.trim()) {
+      throw new RequestError(400, 'agentId must be a nonempty string');
+    }
+    if (!this.agents.get(value)) throw new RequestError(404, 'Agent not found');
+    return value;
+  }
+
+  create(input: unknown): Task {
+    const body = object(input);
+    if (Object.keys(body).some((key) => !['title', 'agentId'].includes(key))) {
+      throw new RequestError(400, 'Only title and agentId are supported');
+    }
+    if (typeof body.title !== 'string' || !body.title.trim() || body.title.trim().length > 200) {
+      throw new RequestError(400, 'title must contain 1–200 characters');
+    }
+    const agentId = this.requireAgent(body.agentId);
+    const timestamp = new Date().toISOString();
+    const task: Task = {
+      id: randomUUID(), title: body.title.trim(), agentId, status: 'pending',
+      createdAt: timestamp, updatedAt: timestamp,
+    };
+    this.tasks.set(task.id, task);
+    return { ...task };
+  }
+
+  list(): Task[] {
+    return [...this.tasks.values()].map((task) => ({ ...task }));
+  }
+
+  get(id: string): Task {
+    const task = this.tasks.get(id);
+    if (!task) throw new RequestError(404, 'Task not found');
+    return { ...task };
+  }
+
+  update(id: string, input: unknown): Task {
+    const task = this.get(id);
+    const body = object(input);
+    const keys = Object.keys(body);
+    if (keys.length !== 1 || !keys.every((key) => ['status', 'agentId'].includes(key))) {
+      throw new RequestError(400, 'Provide exactly one of status or agentId');
+    }
+    if ('agentId' in body) {
+      const agentId = this.requireAgent(body.agentId);
+      if (task.status !== 'pending') throw new RequestError(409, 'Only pending tasks can be reassigned');
+      task.agentId = agentId;
+    } else {
+      const status = body.status;
+      if (status !== 'pending' && status !== 'running' && status !== 'completed' && status !== 'failed') {
+        throw new RequestError(400, 'Unknown task status');
+      }
+      const allowed = (task.status === 'pending' && status === 'running') ||
+        (task.status === 'running' && (status === 'completed' || status === 'failed'));
+      if (!allowed) throw new RequestError(409, `Cannot transition from ${task.status} to ${status}`);
+      task.status = status;
+    }
+    task.updatedAt = new Date().toISOString();
+    this.tasks.set(id, task);
+    return { ...task };
+  }
+}

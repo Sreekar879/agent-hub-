@@ -4,7 +4,8 @@ A small, local agent coordination project built incrementally in TypeScript.
 
 Inspired by Agent Relay's coordination use case, this is an independent implementation,
 not a fork. The service currently provides an HTTP foundation, in-memory agent
-registration, and live WebSocket messaging. Task execution is not implemented yet.
+registration, live WebSocket messaging, and task assignment/status tracking.
+Agents must perform the work themselves; the hub does not execute tasks.
 
 ## Run locally
 
@@ -48,6 +49,7 @@ src/server.ts       HTTP routes; no port opened on import
 src/agents.ts       In-memory agent registry and registration validation
 src/body.ts         Bounded JSON request parsing
 src/realtime.ts     WebSocket identity binding and direct message routing
+src/tasks.ts        In-memory assignments and validated task transitions
 src/index.ts        Process startup and shutdown
 tests/              Configuration and real HTTP integration tests
 .github/workflows/  CI checks on pull requests and main
@@ -63,8 +65,8 @@ separately in GitHub if merges should be technically blocked on failing checks.
 
 1. Foundation: TypeScript, health endpoint, tests, CI (complete).
 2. Agent registration and listing (complete).
-3. WebSocket connections and message delivery (this PR).
-4. Task assignment and validated status transitions.
+3. WebSocket connections and message delivery (complete).
+4. Task assignment and validated status transitions (this PR).
 5. SQLite persistence and restart tests.
 6. Two simulated agents completing a workflow.
 
@@ -174,3 +176,52 @@ JS
 This remains a trusted local development API: IDs are identifiers, not credentials.
 Anyone able to reach the server can list IDs and connect as an available agent.
 Authentication and authorization are not part of this milestone.
+
+## Assign and track tasks
+
+Register an agent first, then use its ID to create a task (the agent can be offline):
+
+```sh
+curl -i http://127.0.0.1:3000/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Research the topic","agentId":"<registered agent id>"}'
+curl http://127.0.0.1:3000/tasks
+curl http://127.0.0.1:3000/tasks/<task-id>
+```
+
+Creation returns HTTP 201, a `Location: /tasks/<id>` header, and `{"task":{...}}`.
+Each task has `id`, `title`, `agentId`, `status`, `createdAt`, and `updatedAt`.
+Titles are trimmed and must contain 1–200 JavaScript string characters. Unknown
+creation fields are rejected. Listing returns `{"tasks":[...]}` in creation order;
+reading one task returns `{"task":{...}}`. Both GET routes also support HEAD.
+
+```sh
+curl -X PATCH http://127.0.0.1:3000/tasks/<task-id> \
+  -H 'Content-Type: application/json' -d '{"status":"running"}'
+curl -X PATCH http://127.0.0.1:3000/tasks/<task-id> \
+  -H 'Content-Type: application/json' -d '{"status":"completed"}'
+```
+
+Allowed transitions are:
+
+```text
+pending -> running -> completed
+                   -> failed
+```
+
+Completed and failed tasks are terminal. Skipping states, moving backward, and
+repeating the current status return HTTP 409. Updates return HTTP 200 and the
+updated task. Competing terminal updates cannot overwrite each other: the first
+valid update succeeds and the other receives 409.
+
+To reassign a pending task, PATCH with `{"agentId":"<another registered agent id>"}`.
+Running and terminal tasks cannot be reassigned. Provide exactly one field per
+PATCH: `status` or `agentId`. Invalid fields/statuses return 400; missing tasks or
+agents return 404. JSON content type and the existing 8 KiB body limit apply.
+Rejected updates leave the saved task unchanged.
+
+This API records assignments and progress; it does not send task notifications,
+launch agents, or prove that work was performed. Clients can poll GET /tasks and
+report progress through PATCH. As with the other local APIs, any caller can make
+updates; agent IDs are not authentication. Task records are in memory and disappear
+on restart. SQLite persistence remains task 5.
