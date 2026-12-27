@@ -111,6 +111,57 @@ PLAYWRIGHT_CHANNEL=chrome npm run test:ui
 The browser tests use a disposable in-memory server on port 3017. CI runs both
 backend and browser checks on Node 22 and 24.
 
+## Real-agent connection check (Task 8)
+
+Run a live, read-only question through your signed-in Codex CLI:
+
+```sh
+npm run agents:check
+# Equivalent explicit selection:
+npm run agents:check -- codex
+```
+
+This command defaults to Codex. It sends `package.json` and the first 6000 README
+characters to the selected provider and may consume your account usage. It asks
+what Agent Hub does, its storage/transport, and one limitation. It is a connection
+smoke test, not a worker: it does not claim tasks or connect agents to the hub.
+
+The CLI runs in a temporary directory. Codex uses a read-only sandbox and ignores
+user configuration; Claude uses no tools, safe mode, no custom MCP servers, and
+no persisted session. The check compares tracked/nonignored project files and
+the Git index before and after the run. Ignored files and CLI-owned account/cache
+files are outside that comparison. Each invocation has a three-minute timeout
+and a 4 MiB output limit; subprocess failures produce a nonzero exit status.
+Only final answers are printed, not raw event streams or provider diagnostics.
+
+Claude is optional and requires a compatible CLI and working account access:
+
+```sh
+npm run agents:check -- claude
+npm run agents:check -- all
+# Select another installed executable without changing PATH:
+CLAUDE_BIN=/absolute/path/to/claude npm run agents:check -- claude
+```
+
+`CODEX_BIN` is also supported. Executable values are paths, not shell commands.
+The checker requires the CLI options used in `src/agent-check.ts` and fails before
+the model call if they are missing. The tested Codex version is
+`0.163.0-alpha.11.1`. Claude Code `1.0.35` lacks required flags; a temporary
+`2.1.358` copy passed the option check but its saved OAuth session had expired.
+
+Validation on December 26, 2026: **Codex returned a real repository summary and
+project files remained unchanged. Claude live validation is deferred until account
+access is available.** The Claude adapter has automated tests but is not yet
+verified with a successful real model response. No Claude purchase is needed to
+continue developing and testing the Codex workflow.
+
+For login issues, use `codex login` or your compatible Claude CLI's `auth login`
+in your own terminal. Never commit credentials. CI runs simulated subprocess and
+parser tests only; it does not invoke paid models or require either CLI installed.
+
+Integration references: [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive)
+and [Claude Code programmatic usage](https://code.claude.com/docs/en/headless).
+
 ## Layout
 
 ```text

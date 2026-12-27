@@ -15,7 +15,8 @@
     "start": "node dist/src/index.js",
     "test": "npm run build && node --test dist/tests/*.test.js",
     "check": "npm run typecheck && npm test",
-    "test:ui": "npm run build && playwright test"
+    "test:ui": "npm run build && playwright test",
+    "agents:check": "npm run build && node dist/src/agent-check-cli.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
