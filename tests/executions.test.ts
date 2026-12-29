@@ -121,7 +121,7 @@ test('execution routes enforce missing records, methods, content type, JSON and 
   const path = `${h.base}/executions/${execution.id}`;
   assert.equal((await fetch(path, { method: 'PATCH', body: '{}' })).status, 415);
   assert.equal((await fetch(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{broken' })).status, 400);
-  assert.equal((await h.write(`/executions/${execution.id}`, 'PATCH', { status: 'completed', output: 'x'.repeat(131072) })).status, 413);
+  assert.equal((await h.write(`/executions/${execution.id}`, 'PATCH', { status: 'completed', output: 'x'.repeat(262144) })).status, 413);
 });
 
 test('running executions and terminal results survive reopening the database', (t) => {
@@ -199,7 +199,56 @@ test('schema v1 migration preserves agents, tasks and messages and supports new 
     const runs = new ExecutionRegistry(storage);
     assert.equal(runs.start('t', { provider: 'codex', agentId: 'a' }).status, 'running');
     const verify = new DatabaseSync(path);
-    assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 2);
+    assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 3);
     verify.close();
   } finally { storage.close(); }
+});
+
+const passedValidation = {
+  status: 'passed', checks: [{ name: 'tests', command: 'node', args: ['--test'], timeoutMs: 60000,
+    status: 'passed', exitCode: 0, signal: null, durationMs: 25, log: '1 test passed\n', logTruncated: false }],
+};
+
+test('execution API validates structured check results and rejects contradictory success', async (t) => {
+  const h = await harness(t);
+  const { execution } = await (await h.write(h.path, 'POST', { provider: 'codex', agentId: h.agent.id })).json() as { execution: Execution };
+  const path = `/executions/${execution.id}`;
+  const failed = { status: 'failed', checks: [{ ...passedValidation.checks[0], status: 'failed', exitCode: 1 }] };
+  for (const validation of [null, {}, { ...passedValidation, status: 'failed' },
+    { ...passedValidation, checks: [{ ...passedValidation.checks[0], log: 'x'.repeat(2049) }] }, failed]) {
+    assert.equal((await h.write(path, 'PATCH', { status: 'completed', output: 'Done', validation })).status, 400);
+  }
+  assert.equal((await h.write(path, 'PATCH', { status: 'failed', error: 'Tests failed', validation: failed })).status, 200);
+  assert.deepEqual((await (await fetch(h.base + path)).json()).execution.validation, failed);
+  assert.equal((await (await fetch(`${h.base}/tasks/${h.task.id}`)).json()).task.status, 'failed');
+});
+
+test('structured validation and logs survive reopening SQLite', (t) => {
+  const path = file(t);
+  const first = new Storage(path);
+  const h = setup(first);
+  const run = h.runs.start(h.task.id, { provider: 'codex', agentId: h.agent.id });
+  const saved = h.runs.finish(run.id, { status: 'completed', output: 'Done', validation: passedValidation });
+  first.close();
+  const second = new Storage(path);
+  try { assert.deepEqual(new ExecutionRegistry(second).get(run.id), saved); }
+  finally { second.close(); }
+});
+
+test('schema v2 migration preserves existing execution results with null validation', (t) => {
+  const path = file(t);
+  const original = new Storage(path);
+  const h = setup(original);
+  const run = h.runs.start(h.task.id, { provider: 'codex', agentId: h.agent.id });
+  const saved = h.runs.finish(run.id, { status: 'completed', output: 'Legacy answer' });
+  original.close();
+  const db = new DatabaseSync(path);
+  db.exec('ALTER TABLE executions DROP COLUMN validation; PRAGMA user_version = 2;');
+  db.close();
+  const migrated = new Storage(path);
+  try {
+    assert.deepEqual(new ExecutionRegistry(migrated).get(run.id), saved);
+    assert.equal(migrated.task(h.task.id)?.status, 'completed');
+    assert.equal(migrated.agent(h.agent.id)?.name, h.agent.name);
+  } finally { migrated.close(); }
 });

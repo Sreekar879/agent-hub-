@@ -74,6 +74,8 @@ test('coding is opt-in with a distinct default identity and validated configurat
   assert.equal(workerConfig({ WORKER_MODE: 'code' }, []).name, 'codex-coder');
   assert.equal(workerConfig({ WORKER_MODE: 'code', WORKER_BASE: 'release/example' }, []).baseBranch, 'release/example');
   assert.throws(() => workerConfig({ WORKER_MODE: 'unknown' }, []));
+  assert.throws(() => workerConfig({ WORKER_CHECKS: '[{}]' }, []));
+  assert.throws(() => workerConfig({ WORKER_CHECKS: '[{"name":"tests","command":"npm","args":["test"]}]' }, []));
   assert.throws(() => workerConfig({ WORKER_BASE: '--force' }, []));
 });
 
@@ -177,4 +179,81 @@ test('competing coding workers claim and edit a task only once', async (t) => {
   assert.equal(results.reduce((sum, value) => sum + value.processed, 0), 1);
   assert.equal(results.reduce((sum, value) => sum + value.failed, 0), 0);
   assert.equal(h.record().status, 'completed');
+});
+
+function check(code: string, name = 'tests') {
+  return { name, command: process.execPath, args: ['-e', code], timeoutMs: 5000 };
+}
+
+test('configured validation checks the edited files and saves outcomes in hub and local record', async (t) => {
+  const h = await harness(t);
+  h.config.checks = [check('const fs=require("node:fs"); if(fs.readFileSync("example.txt","utf8")!=="updated\\n")process.exit(1); console.log("edit verified")')];
+  const result = await runWorker(h.config, new AbortController().signal, { log: silent });
+  assert.equal(result.failed, 0);
+  const execution = await h.execution();
+  assert.equal(execution.validation?.status, 'passed');
+  assert.match(execution.validation!.checks[0]!.log, /edit verified/);
+  assert.deepEqual(execution.validation, h.record().validation);
+  assert.match(execution.output!, /Validation: passed/);
+});
+
+test('validation failures fail the task, retain logs and skip remaining commands', async (t) => {
+  const h = await harness(t);
+  h.config.checks = [check('console.error("test assertion failed");process.exit(2)'), check('process.exit(0)', 'later')];
+  assert.equal((await runWorker(h.config, new AbortController().signal, { log: silent })).failed, 1);
+  const execution = await h.execution();
+  assert.equal(execution.status, 'failed');
+  assert.equal(execution.validation?.status, 'failed');
+  assert.equal(execution.validation!.checks[1]!.status, 'skipped');
+  assert.match(execution.validation!.checks[0]!.log, /test assertion failed/);
+  assert.deepEqual(execution.validation, h.record().validation);
+  assert.equal((await h.client.request<{ task: Task }>(`/tasks/${h.task.id}`)).task.status, 'failed');
+  assert.equal(readFileSync(join(h.record().workspace.path, 'example.txt'), 'utf8'), 'updated\n');
+});
+
+test('provider failure records configured checks as not run', async (t) => {
+  const h = await harness(t, 'failure');
+  h.config.checks = [check('process.exit(0)')];
+  await runWorker(h.config, new AbortController().signal, { log: silent });
+  assert.equal((await h.execution()).validation?.status, 'not_run');
+  assert.equal((await h.execution()).validation?.checks[0]?.status, 'skipped');
+});
+
+test('validation cancellation saves the interrupted outcome and preserves edits', async (t) => {
+  const h = await harness(t);
+  const workspace = prepareWorkspace({ repoPath: h.repo, taskId: h.task.id });
+  h.config.checks = [check('require("node:fs").writeFileSync("validating.txt","yes");setInterval(()=>{},1000)')];
+  const controller = new AbortController();
+  const timer = setInterval(() => {
+    if (existsSync(join(workspace.path, 'validating.txt'))) controller.abort();
+  }, 20);
+  t.after(() => clearInterval(timer));
+  const result = await runWorker(h.config, AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]), { log: silent });
+  assert.equal(result.failed, 1);
+  assert.equal((await h.execution()).validation?.checks[0]?.status, 'cancelled');
+  assert.deepEqual((await h.execution()).validation, h.record().validation);
+});
+
+test('validation Git mutations fail final verification without deleting work', async (t) => {
+  const h = await harness(t);
+  h.config.checks = [check('const {execFileSync:g}=require("node:child_process");g("git",["add","."]);g("git",["commit","-m","unexpected"]);')];
+  assert.equal((await runWorker(h.config, new AbortController().signal, { log: silent })).failed, 1);
+  assert.equal((await h.execution()).validation?.status, 'passed');
+  assert.equal(h.record().status, 'failed');
+  assert.notEqual(git(h.record().workspace.path, 'rev-parse', 'HEAD'), git(h.repo, 'rev-parse', 'HEAD'));
+});
+
+test('lost report responses reconcile validation without running commands twice', async (t) => {
+  const h = await harness(t);
+  h.config.checks = [check('require("node:fs").appendFileSync("checks.txt","run\\n");console.log("passed")')];
+  class LostResponse extends WorkerClient {
+    override async request<T>(path: string, method = 'GET', body?: object): Promise<T> {
+      const value = await super.request<T>(path, method, body);
+      if (method === 'PATCH') throw new Error('Response lost');
+      return value;
+    }
+  }
+  assert.equal((await runWorker(h.config, new AbortController().signal, { client: new LostResponse(h.config.baseUrl), log: silent })).failed, 0);
+  assert.deepEqual((await h.execution()).validation, h.record().validation);
+  assert.equal(readFileSync(join(h.record().workspace.path, 'checks.txt'), 'utf8'), 'run\n');
 });
