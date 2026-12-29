@@ -161,8 +161,7 @@ charges. Live demo databases are stored in the gitignored `data/` directory.
 
 ## Isolated Git workspaces (Task 11)
 
-Prepare a dedicated branch and worktree for a task before code-editing support is
-added. Run from Agent Hub, using a task UUID returned by `GET /tasks`:
+Prepare a dedicated branch and worktree for a task independently of the worker. Run from Agent Hub, using a task UUID returned by `GET /tasks`:
 
 ```sh
 npm run workspace -- --task <task-uuid> --repo /absolute/path/to/repository
@@ -204,8 +203,78 @@ There is no automatic branch, worktree, or recovery-record deletion.
 
 This command prepares the workspace only. It does not validate the task against
 a running hub, claim it, change task status, run Codex, edit code, commit, push,
-or merge. The current read-only worker remains unchanged. Task 12 will connect
-coding assignments to these workspaces and capture resulting changes.
+or merge. Coding mode below uses this same workspace layer after claiming an
+assignment.
+
+## Codex coding worker (Task 12)
+
+Start the hub, then explicitly enable coding mode in a second terminal:
+
+```sh
+WORKER_MODE=code WORKER_REPO=/absolute/path/to/trusted/repository npm run worker
+# Optional: use another local base branch and process at most one pending task.
+WORKER_MODE=code WORKER_REPO=/absolute/path/to/trusted/repository \
+  WORKER_BASE=main npm run worker -- --once
+```
+
+The default agent name is `codex-coder`, distinct from the default read-only
+`codex-worker`. Assign a small, concrete coding task to `codex-coder` through the
+dashboard or `POST /tasks`. Use distinct `WORKER_NAME` values for different
+repositories or modes. `WORKER_MODE` defaults to `read-only`; `WORKER_BASE`
+defaults to an existing local `main` branch. Source/base and CLI capability checks
+run before claiming tasks. No fetch occurs, so update your local base first.
+
+After a confirmed claim, the worker prepares the task's branch/worktree and runs
+Codex there. It requires a clean task workspace at its pinned base commit;
+pre-existing edits or commits cause failure and are preserved. The primary
+checkout can be dirty. Codex receives the task title and can inspect the full
+worktree, edit files, and run local commands. This may send repository content to
+your Codex provider and consume account usage. Use only trusted repositories and
+assignments, with your existing Codex login.
+
+The invocation uses `workspace-write`, `approval_policy="never"`, command network
+access off, no additional writable roots, and web search disabled. It ignores
+user config and uses an ephemeral session. These options follow the
+[official OpenAI sandbox guidance](https://learn.chatgpt.com/docs/agent-approvals-security?surface=cli).
+The sandbox limits writes, not all reads; worktrees share Git metadata and are
+not separate containers. Repository instructions/configuration and managed CLI
+policy still need to be trusted. The worker does not enable a full-access fallback
+when sandboxed actions fail. The model is instructed to leave uncommitted edits,
+avoid staging/branch changes, and not install dependencies or publish anything.
+Post-run checks reject a changed branch, new commits, or staged changes without
+resetting or deleting them. These checks are detection, not rollback.
+
+On success, `GET /executions/<id>` contains a bounded final summary, changed-file
+status (including untracked files), worktree path, branch, and base commit. Large
+summaries/status lists are explicitly truncated. Inspect files with
+`git -C <workspace-path> diff` and `git -C <workspace-path> status --short`;
+untracked files must be opened separately. The dashboard currently shows task
+status; a dedicated result/diff view is a later task.
+
+A local `<task-uuid>.run.json` record in the Git common directory's
+`agent-hub-workspaces/` folder is created exclusively before invoking Codex and
+saved atomically before HTTP reporting. It retains the final result if the hub
+becomes unavailable. Existing run records prevent another model invocation for
+that task, even across hub instances. Failed/cancelled runs keep partial edits
+and a generic failure record; abrupt process termination can leave a `running`
+record. No worktree or run record is automatically deleted. Inspect both the
+local record and hub execution before manually resolving interrupted work;
+create a new task for a deliberate new attempt. Do not remove records merely to
+force retries. A report failure stops the worker without rerunning the model.
+
+`completed` means Codex finished and the result was saved; it does **not** mean
+its implementation is correct, tests passed, or changes were merged. A run can
+finish with no edits or a description of a blocker. Task 13 will add configured
+validation and saved test outcomes. The worker retains the three-minute timeout,
+4 MiB subprocess-output bound, cancellation handling, and one-task-at-a-time
+behavior. It does not automatically commit, push, merge, or invoke Claude.
+
+Validation on December 29, 2026: real Codex fixed a calculator fixture in a task
+worktree; independent Node checks verified positive and negative sums, the saved
+execution matched the local run record, and the primary checkout remained
+unchanged. Automated tests cover partial failures, cancellation, competing
+workers, replay prevention, dirty workspaces, unexpected commits, bounded
+results, and unavailable result reporting without model charges.
 
 ## Browser dashboard
 
@@ -358,6 +427,7 @@ src/storage.ts      Schema initialization and prepared SQLite statements
 src/executions.ts   Execution validation and atomic task/result lifecycle
 src/codex-worker.ts Polling, Codex invocation, and result reporting
 src/worker-cli.ts    Worker startup and shutdown
+src/coding-runner.ts Isolated Codex editing and durable local coding results
 src/workspaces.ts    Durable per-task Git branch/worktree preparation
 src/workspace-cli.ts Workspace preparation command
 src/demo.ts         Two-agent workflow and saved-result verification
