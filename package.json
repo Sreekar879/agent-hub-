@@ -17,7 +17,8 @@
     "check": "npm run typecheck && npm test",
     "test:ui": "npm run build && playwright test",
     "agents:check": "npm run build && node dist/src/agent-check-cli.js",
-    "worker": "npm run build && node dist/src/worker-cli.js"
+    "worker": "npm run build && node dist/src/worker-cli.js",
+    "workspace": "npm run build && node dist/src/workspace-cli.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
