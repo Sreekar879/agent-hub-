@@ -6,6 +6,7 @@ import { invocation, parseAnswer, runProcess } from './agent-check.js';
 import type { Agent } from './agents.js';
 import type { Execution } from './executions.js';
 import type { Task } from './tasks.js';
+import { codingRunner } from './coding-runner.js';
 
 export interface WorkerConfig {
   baseUrl: string;
@@ -14,6 +15,8 @@ export interface WorkerConfig {
   executable: string;
   pollMs: number;
   once: boolean;
+  mode: 'read-only' | 'code';
+  baseBranch: string;
 }
 export function workerConfig(env: NodeJS.ProcessEnv, args: string[]): WorkerConfig {
   if (args.length > 1 || (args.length === 1 && args[0] !== '--once')) throw new Error('Usage: npm run worker -- [--once]');
@@ -22,12 +25,16 @@ export function workerConfig(env: NodeJS.ProcessEnv, args: string[]): WorkerConf
       url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
     throw new Error('HUB_URL must be a local HTTP origin, such as http://127.0.0.1:3000');
   }
-  const name = env.WORKER_NAME ?? 'codex-worker';
+  const mode = env.WORKER_MODE ?? 'read-only';
+  if (mode !== 'read-only' && mode !== 'code') throw new Error('WORKER_MODE must be read-only or code');
+  const baseBranch = env.WORKER_BASE ?? 'main';
+  if (!baseBranch || baseBranch.startsWith('-')) throw new Error('WORKER_BASE must be a local branch');
+  const name = env.WORKER_NAME ?? (mode === 'code' ? 'codex-coder' : 'codex-worker');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error('WORKER_NAME must be a valid agent name');
   const rawPoll = env.WORKER_POLL_MS ?? '2000';
   if (!/^\d+$/.test(rawPoll) || Number(rawPoll) < 100 || Number(rawPoll) > 60000) throw new Error('WORKER_POLL_MS must be 100–60000');
   return { baseUrl: url.origin, name, repoPath: resolve(env.WORKER_REPO ?? '.'),
-    executable: env.CODEX_BIN || 'codex', pollMs: Number(rawPoll), once: args[0] === '--once' };
+    mode, baseBranch, executable: env.CODEX_BIN || 'codex', pollMs: Number(rawPoll), once: args[0] === '--once' };
 }
 
 function excerpt(path: string, limit: number): string {
@@ -49,7 +56,7 @@ export function repositoryContext(repoPath: string): string {
 
 export interface Runner {
   prepare(signal: AbortSignal): Promise<void>;
-  run(title: string, signal: AbortSignal): Promise<string>;
+  run(title: string, signal: AbortSignal, task: Task): Promise<string>;
   close(): void;
 }
 export function codexRunner(config: WorkerConfig): Runner {
@@ -123,7 +130,7 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
   runner?: Runner; client?: WorkerClient; log?: (message: string) => void;
 } = {}): Promise<{ processed: number; failed: number }> {
   const log = options.log ?? console.log;
-  const runner = options.runner ?? codexRunner(config);
+  const runner = options.runner ?? (config.mode === 'code' ? codingRunner(config) : codexRunner(config));
   const client = options.client ?? new WorkerClient(config.baseUrl);
   let processed = 0;
   let failed = 0;
@@ -131,7 +138,7 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
     await runner.prepare(signal);
     if (signal.aborted) return { processed, failed };
     const agent = await client.register(config.name);
-    log(`Worker ${agent.name} registered: ${agent.id}. Assign read-only questions to this agent.`);
+    log(`Worker ${agent.name} registered: ${agent.id}. Assign ${config.mode === 'code' ? 'coding tasks' : 'read-only questions'} to this agent.`);
     do {
       if (signal.aborted) break;
       const { tasks } = await client.request<{ tasks: Task[] }>('/tasks');
@@ -143,14 +150,14 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
           let result: { status: 'completed'; output: string } | { status: 'failed'; error: string };
           try {
             if (signal.aborted) throw new Error('Worker stopping');
-            const output = await runner.run(task.title, signal);
+            const output = await runner.run(task.title, signal, task);
             if (signal.aborted) throw new Error('Worker stopping');
             if (!output.trim() || Buffer.byteLength(output) > 16384) {
               result = { status: 'failed', error: 'Codex returned empty output or output exceeding 16384 UTF-8 bytes' };
             } else result = { status: 'completed', output };
           } catch {
             // Never persist raw CLI diagnostics or intermediate model events.
-            result = { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : 'Codex execution failed; check CLI login, account access, timeout, and configuration' };
+            result = { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : config.mode === 'code' ? 'Coding execution failed; inspect the task workspace and local run record before retrying. Partial edits are retained.' : 'Codex execution failed; check CLI login, account access, timeout, and configuration' };
           }
           await client.finish(execution.id, result);
           processed++;

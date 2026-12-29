@@ -4,11 +4,11 @@ export type Provider = 'codex' | 'claude';
 
 /** Bounded, shell-free CLI invocation. Never prints raw provider event streams. */
 export function runProcess(command: string, args: string[], options: {
-  cwd: string; input?: string; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal;
+  cwd: string; env?: NodeJS.ProcessEnv; input?: string; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal;
 }): Promise<string> {
   return new Promise((resolve, reject) => {
     if (options.signal?.aborted) { reject(new Error('CLI cancelled')); return; }
-    const child = spawn(command, args, { cwd: options.cwd, shell: false,
+    const child = spawn(command, args, { cwd: options.cwd, ...(options.env ? { env: options.env } : {}), shell: false,
       detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     const chunks: Buffer[] = [];
     let size = 0;

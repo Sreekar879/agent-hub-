@@ -6,7 +6,9 @@ process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
 try {
   const config = workerConfig(process.env, process.argv.slice(2));
-  console.log(`Codex worker: ${config.baseUrl}. Sends bounded README.md and package.json excerpts from ${config.repoPath}; assignments may consume Codex usage.`);
+  console.log(config.mode === 'code'
+    ? `Codex coding worker: ${config.baseUrl}. Edits isolated task worktrees from ${config.repoPath} (${config.baseBranch}); assignments may consume Codex usage.`
+    : `Codex worker: ${config.baseUrl}. Sends bounded README.md and package.json excerpts from ${config.repoPath}; assignments may consume Codex usage.`);
   const result = await runWorker(config, controller.signal);
   if (result.failed) process.exitCode = 1;
 } catch (error) {
