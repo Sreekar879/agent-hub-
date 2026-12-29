@@ -4,7 +4,7 @@ import { RequestError } from './agents.js';
 const MAX_BODY_BYTES = 8192;
 
 /** Read bounded JSON, draining rejected requests without retaining their payload. */
-export async function readJson(request: IncomingMessage): Promise<unknown> {
+export async function readJson(request: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<unknown> {
   if (request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() !== 'application/json') {
     request.resume();
     throw new RequestError(415, 'Content-Type must be application/json');
@@ -25,10 +25,10 @@ export async function readJson(request: IncomingMessage): Promise<unknown> {
     const onAborted = (): void => onError();
     const onData = (chunk: Buffer): void => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
+      if (size > maxBytes) {
         cleanup();
         request.resume();
-        reject(new RequestError(413, 'Request body must not exceed 8192 bytes'));
+        reject(new RequestError(413, `Request body must not exceed ${maxBytes} bytes`));
         return;
       }
       chunks.push(chunk);

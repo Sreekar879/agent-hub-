@@ -4,6 +4,7 @@ import { readJson } from './body.js';
 import { attachRealtime } from './realtime.js';
 import { TaskRegistry } from './tasks.js';
 import { serveDashboard } from './dashboard.js';
+import { ExecutionRegistry } from './executions.js';
 import { Storage } from './storage.js';
 
 export interface AppServer extends Server {
@@ -26,6 +27,7 @@ export function createApp(options: { databasePath?: string } = {}): AppServer {
   const storage = new Storage(options.databasePath);
   const agents = new AgentRegistry(storage);
   const tasks = new TaskRegistry(agents);
+  const executions = new ExecutionRegistry(storage);
   const server = createServer((request, response) => {
     const pathname = (request.url ?? '/').split('?')[0];
     const head = request.method === 'HEAD';
@@ -45,6 +47,34 @@ export function createApp(options: { databasePath?: string } = {}): AppServer {
           throw new RequestError(400, 'Use limit between 1 and 100; no other query parameters are supported');
         }
         json(response, 200, { messages: storage.messages(Number(raw)) }, head);
+        return;
+      }
+
+      const executionList = pathname?.match(/^\/tasks\/([^/]+)\/executions$/);
+      const executionItem = pathname?.match(/^\/executions\/([^/]+)$/);
+      if (executionList || executionItem) {
+        const taskId = executionList?.[1];
+        const id = executionItem?.[1];
+        const handle = async (): Promise<void> => {
+          if (request.method === 'GET' || head) {
+            json(response, 200, taskId ? { executions: executions.list(taskId) } : { execution: executions.get(id!) }, head);
+          } else if (request.method === 'POST' && taskId) {
+            const execution = executions.start(taskId, await readJson(request));
+            response.setHeader('Location', `/executions/${execution.id}`);
+            json(response, 201, { execution }, false);
+          } else if (request.method === 'PATCH' && id) {
+            json(response, 200, { execution: executions.finish(id, await readJson(request, 131072)) }, false);
+          } else {
+            response.setHeader('Allow', taskId ? 'GET, HEAD, POST' : 'GET, HEAD, PATCH');
+            json(response, 405, { error: 'Method not allowed' }, head);
+          }
+        };
+        void handle().catch((error: unknown) => {
+          if (response.destroyed) return;
+          const expected = error instanceof RequestError;
+          json(response, expected ? error.status : 500,
+            { error: expected ? error.message : 'Internal server error' }, head);
+        });
         return;
       }
 

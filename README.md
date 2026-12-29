@@ -162,6 +162,69 @@ parser tests only; it does not invoke paid models or require either CLI installe
 Integration references: [Codex non-interactive mode](https://developers.openai.com/codex/noninteractive)
 and [Claude Code programmatic usage](https://code.claude.com/docs/en/headless).
 
+## Execution results (Task 9)
+
+Executions record one attempt to perform an assigned task. They store the provider
+(`codex` or `claude`), assigned agent ID, server-generated start/finish timestamps,
+status, and either final output or an error. These endpoints record worker reports;
+they do not invoke models or verify that a provider performed work. The CLI
+connection check remains independent. Dashboard result views come in a later task.
+
+Start an execution for a **pending** task using its currently assigned agent:
+
+```sh
+curl -i http://127.0.0.1:3000/tasks/<task-id>/executions \
+  -H 'Content-Type: application/json' \
+  -d '{"provider":"codex","agentId":"<assigned-agent-id>"}'
+```
+
+A successful start returns HTTP 201, `Location: /executions/<execution-id>`, and
+`{"execution":{...}}`. The execution and task both become `running` in one
+transaction. A competing start or mismatched assignee returns 409. `agentId` is
+an identifier, not authentication; this remains a trusted local API.
+
+Record the final result with exactly one of these requests:
+
+```sh
+curl -X PATCH http://127.0.0.1:3000/executions/<execution-id> \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"completed","output":"Repository summary..."}'
+# Or report failure:
+curl -X PATCH http://127.0.0.1:3000/executions/<execution-id> \
+  -H 'Content-Type: application/json' \
+  -d '{"status":"failed","error":"Provider request timed out"}'
+```
+
+Finishing updates the execution and task atomically and returns HTTP 200 with the
+execution. Final results are immutable; repeat or conflicting finishes return 409.
+While an execution is running, direct task PATCH updates return 409: finish via
+its execution endpoint so the task and result cannot disagree. Legacy task
+workflows without an execution retain their existing behavior.
+
+```sh
+curl http://127.0.0.1:3000/tasks/<task-id>/executions
+curl http://127.0.0.1:3000/executions/<execution-id>
+```
+
+These GET routes also accept HEAD. The list returns `{"executions":[]}` for a task
+without an execution; missing tasks/executions return 404. Each execution includes
+`id`, `taskId`, `agentId`, `provider`, `status`, `output`, `error`, `startedAt`, and
+`finishedAt`. Output/error and finish time are null while running. Only output is
+set for success; only error is set for failure. Clients cannot supply timestamps,
+IDs, or change the provider after creation.
+
+Output/error must be nonblank and at most 16,384 UTF-8 bytes; whitespace is preserved.
+The finish request body is capped at 128 KiB to accommodate JSON escaping. Other
+JSON endpoints, including execution creation, retain the 8 KiB limit. Store final
+answers and concise error messages, not credentials or private model reasoning.
+
+SQLite schema version 2 adds execution records and migrates version 1 databases
+without deleting existing records. Back up a stopped database before upgrading;
+older application versions reject the new schema. This milestone allows **one
+execution per task**; create a new task to retry. Running executions remain
+running after a restart until explicitly finished; automatic recovery, worker
+leases, and task retries are not implemented yet.
+
 ## Layout
 
 ```text
@@ -172,6 +235,7 @@ src/body.ts         Bounded JSON request parsing
 src/realtime.ts     WebSocket identity binding and direct message routing
 src/tasks.ts        SQLite-backed assignments and validated task transitions
 src/storage.ts      Schema initialization and prepared SQLite statements
+src/executions.ts   Execution validation and atomic task/result lifecycle
 src/demo.ts         Two-agent workflow and saved-result verification
 src/demo-client.ts  Buffered WebSocket client used by the demo
 src/demo-cli.ts     Standalone demo command
