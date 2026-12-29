@@ -93,6 +93,9 @@ test('coding edits only a task worktree, saves a review result and preserves dir
   assert.match(saved.output!, /new.txt/);
   const record = h.record();
   assert.equal(record.output, saved.output);
+  assert.deepEqual(saved.changes, record.changes);
+  assert.match(saved.changes!.patch, /\+updated/);
+  assert.match(saved.changes!.patch, /\+new file/);
   assert.equal(record.status, 'completed');
   assert.equal(readFileSync(join(record.workspace.path, 'example.txt'), 'utf8'), 'updated\n');
   assert.deepEqual([git(h.repo, 'status', '--porcelain'), git(h.repo, 'diff', '--cached'), git(h.repo, 'diff'), git(h.repo, 'rev-parse', 'HEAD')], before);
@@ -108,6 +111,7 @@ test('failed provider calls retain partial edits and cannot be replayed', async 
   assert.equal((await h.execution()).status, 'failed');
   const record = h.record();
   assert.equal(record.status, 'failed');
+  assert.match((await h.execution()).changes!.patch, /\+updated/);
   assert.equal(readFileSync(join(record.workspace.path, 'new.txt'), 'utf8'), 'new file\n');
   await assert.rejects(codingRunner(h.config).run(h.task.title, new AbortController().signal, h.task), /EEXIST/);
 });

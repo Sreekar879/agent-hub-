@@ -6,6 +6,7 @@ import type { Runner, WorkerConfig } from './codex-worker.js';
 import { prepareWorkspace } from './workspaces.js';
 import { unrunChecks } from './validation.js';
 import { runValidation } from './validation-runner.js';
+import { captureChanges, type Changes } from './changes.js';
 
 // Explicit overrides keep unattended runs inside the CLI's workspace sandbox.
 export const codingArgs = ['exec', '--ignore-user-config', '--ephemeral',
@@ -48,7 +49,7 @@ export function codingRunner(config: WorkerConfig): Runner {
       // Exclusive creation is also a durable no-replay guard across hubs/processes.
       const record = { taskId: task.id, workspace, status: 'running', startedAt: new Date().toISOString(),
         finishedAt: null as string | null, output: null as string | null, error: null as string | null,
-        summary: null as string | null, validation: unrunChecks(config.checks) };
+        summary: null as string | null, changes: null as Changes | null, validation: unrunChecks(config.checks) };
       writeFileSync(recordPath, JSON.stringify(record, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
       const save = (): void => {
         const temporary = recordPath + '.tmp';
@@ -79,6 +80,7 @@ export function codingRunner(config: WorkerConfig): Runner {
           save();
         });
         verify();
+        record.changes = captureChanges(workspace);
         const status = git(workspace.path, ['status', '--porcelain=v1', '--untracked-files=all']);
         const output = `Coding run finished; changes require review. Validation: ${record.validation.status === 'not_run' ? 'not run (no checks configured)' : record.validation.status}.\nBranch: ${workspace.branch}\nWorkspace: ${workspace.path}\nBase: ${workspace.baseCommit}\nLocal run record: ${recordPath}\n\nChanged files (Git status):\n${bounded(status, 4000) || '(none)'}\n\nCodex summary:\n${bounded(answer, 8000)}`;
         if (Buffer.byteLength(output) > 16384) throw new Error('Coding result exceeds storage limit');
@@ -88,15 +90,16 @@ export function codingRunner(config: WorkerConfig): Runner {
         record.error = failed ? output : null;
         record.finishedAt = new Date().toISOString();
         save();
-        return failed ? { status: 'failed', error: output, validation: record.validation }
-          : { status: 'completed', output, validation: record.validation };
+        return failed ? { status: 'failed', error: output, validation: record.validation, ...(record.changes ? { changes: record.changes } : {}) }
+          : { status: 'completed', output, validation: record.validation, ...(record.changes ? { changes: record.changes } : {}) };
       } catch {
+        try { record.changes = captureChanges(workspace); } catch { /* Retain the last available snapshot. */ }
         record.status = 'failed';
         record.output = null;
         record.error = signal.aborted ? 'Coding cancelled; partial edits retained' : 'Coding failed; inspect workspace before retrying';
         record.finishedAt = new Date().toISOString();
         save();
-        return { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : record.error, validation: record.validation };
+        return { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : record.error, validation: record.validation, ...(record.changes ? { changes: record.changes } : {}) };
       }
     },
     close() { /* Workspaces and run records are retained for review, including failures. */ },

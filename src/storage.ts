@@ -26,7 +26,7 @@ export class Storage {
     try {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
       const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-      if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new Error('Unsupported database schema version');
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) throw new Error('Unsupported database schema version');
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       if (version === 0) {
         this.db.exec(`
@@ -71,13 +71,19 @@ export class Storage {
           COMMIT;
         `);
       }
-      if (version !== 3) {
+      if (version !== 3 && version !== 4) {
         this.db.exec(`
           BEGIN IMMEDIATE;
           ALTER TABLE executions ADD COLUMN validation TEXT;
           PRAGMA user_version = 3;
           COMMIT;
         `);
+      }
+      if (version !== 4) {
+        this.db.exec(`BEGIN IMMEDIATE;
+          ALTER TABLE executions ADD COLUMN changes TEXT;
+          PRAGMA user_version = 4;
+          COMMIT;`);
       }
     } catch (error) {
       this.db.close();
@@ -135,7 +141,8 @@ export class Storage {
   }
 
   private decodeExecution(row: Record<string, unknown>): Execution {
-    return { ...row, validation: row.validation === null ? null : JSON.parse(row.validation as string) } as Execution;
+    return { ...row, validation: row.validation === null ? null : JSON.parse(row.validation as string),
+      changes: row.changes === null ? null : JSON.parse(row.changes as string) } as Execution;
   }
 
   private transaction(action: () => boolean): boolean {
@@ -166,10 +173,11 @@ export class Storage {
 
   finishExecution(execution: Execution): boolean {
     return this.transaction(() => {
-      const changed = this.db.prepare(`UPDATE executions SET status = ?, output = ?, error = ?, finishedAt = ?, validation = ?
+      const changed = this.db.prepare(`UPDATE executions SET status = ?, output = ?, error = ?, finishedAt = ?, validation = ?, changes = ?
         WHERE id = ? AND taskId = ? AND agentId = ? AND status = 'running'`)
         .run(execution.status, execution.output, execution.error, execution.finishedAt,
           execution.validation === null ? null : JSON.stringify(execution.validation),
+          execution.changes === null ? null : JSON.stringify(execution.changes),
           execution.id, execution.taskId, execution.agentId).changes;
       if (changed !== 1) return false;
       return this.db.prepare(`UPDATE tasks SET status = ?, updatedAt = ?
