@@ -159,6 +159,54 @@ worker tests use simulated subprocesses and cover competing claims, cancellation
 provider errors, oversized output, and lost claim/report responses without model
 charges. Live demo databases are stored in the gitignored `data/` directory.
 
+## Isolated Git workspaces (Task 11)
+
+Prepare a dedicated branch and worktree for a task before code-editing support is
+added. Run from Agent Hub, using a task UUID returned by `GET /tasks`:
+
+```sh
+npm run workspace -- --task <task-uuid> --repo /absolute/path/to/repository
+# Optional local base branch (defaults to main):
+npm run workspace -- --task <task-uuid> --repo /absolute/path/to/repository --base release/example
+```
+
+The command returns JSON with the task ID, branch, worktree path, base branch,
+pinned base commit, creation time, and setup state. The branch is
+`codex/task-<task-uuid>`. Files live in a sibling directory of the primary checkout:
+`<repository-name>-agent-hub-worktrees/<task-uuid>`. A record is saved in the Git
+common directory under `agent-hub-workspaces/<task-uuid>.json`, so subsequent
+processes and linked worktrees can reuse it. Records are local Git metadata,
+not committed files or SQLite records.
+
+The base must be an existing **local branch with a commit**. No fetch is performed.
+The new worktree starts from that branch's pinned commit, not staged, unstaged,
+untracked, or ignored files in your current checkout. Dirty checkouts are allowed;
+workspace preparation preserves their files, index, and checked-out branch.
+Repository checkout hooks are disabled for preparation. Git checkout filters can
+still run, so use a trusted repository. Submodules and dependencies are not
+installed automatically.
+
+Repeating the same command returns the existing workspace after checking its
+repository, branch, and base ancestry. It preserves any edits and commits made
+there, even if the source base branch has since advanced. Passing a different
+base for an existing task, or encountering an unrecorded branch/directory, fails
+without resetting or overwriting it. Different repositories can use the same task
+UUID independently. Worktrees share Git objects and references: this isolates
+working files and indexes, **not operating-system permissions**.
+
+A per-task lock prevents overlapping setup. A crash may leave a `.lock` directory
+or a record with `preparing`/`failed` state. The command stops in those cases rather
+than deleting partial work. Inspect `git worktree list`, the recorded branch/path,
+and the JSON record; confirm no setup process is running before manually removing
+an orphaned lock. Removing a lock alone does not recover a failed record. Preserve
+any changes and resolve the partial setup deliberately, or use a new task UUID.
+There is no automatic branch, worktree, or recovery-record deletion.
+
+This command prepares the workspace only. It does not validate the task against
+a running hub, claim it, change task status, run Codex, edit code, commit, push,
+or merge. The current read-only worker remains unchanged. Task 12 will connect
+coding assignments to these workspaces and capture resulting changes.
+
 ## Browser dashboard
 
 Open http://127.0.0.1:3000/ after starting the server. The dashboard shows registered
@@ -310,6 +358,8 @@ src/storage.ts      Schema initialization and prepared SQLite statements
 src/executions.ts   Execution validation and atomic task/result lifecycle
 src/codex-worker.ts Polling, Codex invocation, and result reporting
 src/worker-cli.ts    Worker startup and shutdown
+src/workspaces.ts    Durable per-task Git branch/worktree preparation
+src/workspace-cli.ts Workspace preparation command
 src/demo.ts         Two-agent workflow and saved-result verification
 src/demo-client.ts  Buffered WebSocket client used by the demo
 src/demo-cli.ts     Standalone demo command
