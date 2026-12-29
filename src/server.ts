@@ -63,7 +63,7 @@ export function createApp(options: { databasePath?: string } = {}): AppServer {
             response.setHeader('Location', `/executions/${execution.id}`);
             json(response, 201, { execution }, false);
           } else if (request.method === 'PATCH' && id) {
-            json(response, 200, { execution: executions.finish(id, await readJson(request, 131072)) }, false);
+            json(response, 200, { execution: executions.finish(id, await readJson(request, 262144)) }, false);
           } else {
             response.setHeader('Allow', taskId ? 'GET, HEAD, POST' : 'GET, HEAD, PATCH');
             json(response, 405, { error: 'Method not allowed' }, head);

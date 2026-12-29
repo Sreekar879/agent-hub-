@@ -41,7 +41,7 @@ if (process.argv.includes('--help')) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const config: WorkerConfig = { baseUrl, name: 'codex-worker', repoPath: repo, executable, pollMs: 100, once: true, mode: 'read-only', baseBranch: 'main' };
+  const config: WorkerConfig = { baseUrl, name: 'codex-worker', repoPath: repo, executable, pollMs: 100, once: true, mode: 'read-only', baseBranch: 'main', checks: [] };
   const client = new WorkerClient(baseUrl);
   const agent = await client.register(config.name);
   const task = async (agentId = agent.id) => (await client.request<{ task: Task }>('/tasks', 'POST', { title: 'Summarize this project', agentId })).task;

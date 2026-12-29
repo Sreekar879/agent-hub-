@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { parseAnswer, runProcess } from './agent-check.js';
 import type { Runner, WorkerConfig } from './codex-worker.js';
 import { prepareWorkspace } from './workspaces.js';
+import { unrunChecks } from './validation.js';
+import { runValidation } from './validation-runner.js';
 
 // Explicit overrides keep unattended runs inside the CLI's workspace sandbox.
 export const codingArgs = ['exec', '--ignore-user-config', '--ephemeral',
@@ -45,7 +47,8 @@ export function codingRunner(config: WorkerConfig): Runner {
       const recordPath = join(workspace.repository, 'agent-hub-workspaces', `${workspace.taskId}.run.json`);
       // Exclusive creation is also a durable no-replay guard across hubs/processes.
       const record = { taskId: task.id, workspace, status: 'running', startedAt: new Date().toISOString(),
-        finishedAt: null as string | null, output: null as string | null, error: null as string | null };
+        finishedAt: null as string | null, output: null as string | null, error: null as string | null,
+        summary: null as string | null, validation: unrunChecks(config.checks) };
       writeFileSync(recordPath, JSON.stringify(record, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
       const save = (): void => {
         const temporary = recordPath + '.tmp';
@@ -61,25 +64,39 @@ export function codingRunner(config: WorkerConfig): Runner {
         const answer = parseAnswer('codex', await runProcess(config.executable, codingArgs,
           { cwd: workspace.path, env: gitEnvironment(), input: prompt, signal }));
         if (signal.aborted) throw new Error('Worker stopping');
-        // Verify identity again and reject unexpected commits or staged changes.
-        prepareWorkspace({ repoPath: config.repoPath, taskId: task.id, baseBranch: config.baseBranch });
-        if (git(workspace.path, ['rev-parse', 'HEAD']) !== workspace.baseCommit ||
-            git(workspace.path, ['diff', '--cached', '--name-only'])) throw new Error('Unexpected Git state after coding');
+        record.summary = bounded(answer, 8000);
+        // Check both before and after validation, which can also modify repository files.
+        const verify = (): void => {
+          prepareWorkspace({ repoPath: config.repoPath, taskId: task.id, baseBranch: config.baseBranch });
+          if (git(workspace.path, ['rev-parse', 'HEAD']) !== workspace.baseCommit ||
+              git(workspace.path, ['diff', '--cached', '--name-only'])) throw new Error('Unexpected Git state');
+        };
+        verify();
+        record.status = 'validating';
+        save();
+        record.validation = await runValidation(config.checks, workspace.path, signal, (value) => {
+          record.validation = value;
+          save();
+        });
+        verify();
         const status = git(workspace.path, ['status', '--porcelain=v1', '--untracked-files=all']);
-        const output = `Coding run finished; changes require review. Automated validation is not configured.\nBranch: ${workspace.branch}\nWorkspace: ${workspace.path}\nBase: ${workspace.baseCommit}\nLocal run record: ${recordPath}\n\nChanged files (Git status):\n${bounded(status, 4000) || '(none)'}\n\nCodex summary:\n${bounded(answer, 8000)}`;
+        const output = `Coding run finished; changes require review. Validation: ${record.validation.status === 'not_run' ? 'not run (no checks configured)' : record.validation.status}.\nBranch: ${workspace.branch}\nWorkspace: ${workspace.path}\nBase: ${workspace.baseCommit}\nLocal run record: ${recordPath}\n\nChanged files (Git status):\n${bounded(status, 4000) || '(none)'}\n\nCodex summary:\n${bounded(answer, 8000)}`;
         if (Buffer.byteLength(output) > 16384) throw new Error('Coding result exceeds storage limit');
-        record.status = 'completed';
-        record.output = output;
+        const failed = record.validation.status === 'failed' || signal.aborted;
+        record.status = failed ? 'failed' : 'completed';
+        record.output = failed ? null : output;
+        record.error = failed ? output : null;
         record.finishedAt = new Date().toISOString();
         save();
-        return output;
+        return failed ? { status: 'failed', error: output, validation: record.validation }
+          : { status: 'completed', output, validation: record.validation };
       } catch {
         record.status = 'failed';
         record.output = null;
         record.error = signal.aborted ? 'Coding cancelled; partial edits retained' : 'Coding failed; inspect workspace before retrying';
         record.finishedAt = new Date().toISOString();
         save();
-        throw new Error(record.error);
+        return { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : record.error, validation: record.validation };
       }
     },
     close() { /* Workspaces and run records are retained for review, including failures. */ },

@@ -256,18 +256,18 @@ A local `<task-uuid>.run.json` record in the Git common directory's
 saved atomically before HTTP reporting. It retains the final result if the hub
 becomes unavailable. Existing run records prevent another model invocation for
 that task, even across hub instances. Failed/cancelled runs keep partial edits
-and a generic failure record; abrupt process termination can leave a `running`
-record. No worktree or run record is automatically deleted. Inspect both the
+and a failure record; abrupt process termination can leave a `running` or
+`validating` record. No worktree or run record is automatically deleted. Inspect both the
 local record and hub execution before manually resolving interrupted work;
 create a new task for a deliberate new attempt. Do not remove records merely to
 force retries. A report failure stops the worker without rerunning the model.
 
-`completed` means Codex finished and the result was saved; it does **not** mean
-its implementation is correct, tests passed, or changes were merged. A run can
-finish with no edits or a description of a blocker. Task 13 will add configured
-validation and saved test outcomes. The worker retains the three-minute timeout,
-4 MiB subprocess-output bound, cancellation handling, and one-task-at-a-time
-behavior. It does not automatically commit, push, merge, or invoke Claude.
+`completed` means Codex finished, all configured checks passed (if any), and the
+result was saved. It does **not** prove the implementation is correct or changes
+were merged. A run can finish with no edits or a description of a blocker. See
+Task 13 below for independent check outcomes. The Codex subprocess retains its
+three-minute timeout and 4 MiB output bound; validation commands have separate
+timeouts. Cancellation and one-task-at-a-time behavior remain in place. It does not automatically commit, push, merge, or invoke Claude.
 
 Validation on December 29, 2026: real Codex fixed a calculator fixture in a task
 worktree; independent Node checks verified positive and negative sums, the saved
@@ -275,6 +275,74 @@ execution matched the local run record, and the primary checkout remained
 unchanged. Automated tests cover partial failures, cancellation, competing
 workers, replay prevention, dirty workspaces, unexpected commits, bounded
 results, and unavailable result reporting without model charges.
+
+## Configured validation and saved test results (Task 13)
+
+Configure checks when starting a coding worker:
+
+```sh
+WORKER_MODE=code WORKER_REPO=/absolute/path/to/trusted/repository \
+  WORKER_CHECKS='[{"name":"typecheck","command":"npm","args":["run","typecheck"]},{"name":"tests","command":"npm","args":["test"],"timeoutMs":120000}]' \
+  npm run worker
+```
+
+`WORKER_CHECKS` is an optional JSON array, read once at startup. It accepts at most
+five uniquely named checks and 4096 UTF-8 bytes. Each check requires `name`,
+`command` (an executable name or path), and an `args` array. `timeoutMs` defaults
+to 60000 and accepts integers from 100 through 300000. Shell syntax is not
+interpreted: pass arguments separately, not a string such as `npm test && ...`.
+Invalid configuration stops startup before task registration or claims. Nonempty
+checks require coding mode. Omitted checks or `[]` explicitly mean **not run**,
+never passed. The worker does not infer commands from task text or model output.
+
+After a successful Codex turn and Git-state check, commands run sequentially in
+the task worktree. They execute as ordinary child processes with the worker's
+host permissions and inherited environment (excluding Git repository overrides),
+**outside the Codex sandbox**. Choose trusted commands and repository scripts;
+they can access the network, read environment secrets, and modify files. Logs are
+stored, so avoid commands that print credentials. The command list is fixed by
+the operator, but scripts and tests in the worktree may have been edited by Codex.
+Passing them is useful evidence, not independent proof of correctness.
+
+Dependencies are not installed automatically. A fresh worktree does not inherit
+`node_modules` from the primary checkout. If needed, prepare the task workspace
+with `npm run workspace -- --task <task-id> --repo <repository>`, then install
+trusted dependencies there before starting the coding worker. The workspace must
+still have no tracked or nonignored changes and remain at its pinned base.
+Missing dependencies produce an ordinary failed check; they are not silently
+skipped or repaired by another model call.
+
+Each check records its executable/arguments, timeout, status, exit code or signal,
+duration in milliseconds, and a combined stdout/stderr prefix of at most 1.5 KiB.
+`logTruncated` identifies shortened logs. More than 256 KiB of emitted output
+terminates the check as `output_limit`; an ordinary truncated prefix can still
+pass. Other outcomes are `passed`, `failed`, `timed_out`, `cancelled`, `error`
+(cannot start the process), or `skipped`. The first unsuccessful check stops the
+sequence and leaves later checks skipped. Cancellation/timeout kills the process
+group on macOS/Linux; Windows cleanup targets the direct process only.
+
+The execution's `validation` field contains `{status, checks}`. Overall status is
+`passed`, `failed`, or `not_run`; old executions and read-only results without a
+report have `validation: null`. A failed check makes the execution and task
+`failed`, preserving edited files and logs. Provider failures before validation
+record configured checks as skipped. Successful checks can accompany a failed
+execution if the post-validation Git-state verification fails. Read the execution
+status as well as the validation report.
+
+The local run record enters `validating`, checkpoints after each finished check,
+and saves the final result before HTTP reporting. A crash can leave an incomplete
+local checkpoint and a running hub execution; there is no automatic restart or
+replay. Lost report responses are reconciled against both the result text and
+validation report. Neither Codex nor commands rerun during report retries.
+
+`GET /executions/<id>` and `GET /tasks/<id>/executions` expose saved outcomes now;
+Task 14 will add the dashboard result view. SQLite schema version 3 preserves
+existing agents, tasks, messages, and execution results while adding validation
+storage. Tests cover passing/failing commands, cancellation, timeouts, output
+bounds, missing executables, report retries, persistence, and v1/v2 migration.
+A live smoke test on December 29, 2026 used real Codex to fix a calculator, then
+ran configured Node assertions and verified matching persisted check outcomes
+while the primary checkout remained unchanged.
 
 ## Browser dashboard
 
@@ -397,17 +465,21 @@ curl http://127.0.0.1:3000/executions/<execution-id>
 
 These GET routes also accept HEAD. The list returns `{"executions":[]}` for a task
 without an execution; missing tasks/executions return 404. Each execution includes
-`id`, `taskId`, `agentId`, `provider`, `status`, `output`, `error`, `startedAt`, and
-`finishedAt`. Output/error and finish time are null while running. Only output is
+`id`, `taskId`, `agentId`, `provider`, `status`, `output`, `error`, `startedAt`,
+`finishedAt`, and `validation`. Output/error and finish time are null while running. Only output is
 set for success; only error is set for failure. Clients cannot supply timestamps,
 IDs, or change the provider after creation.
 
 Output/error must be nonblank and at most 16,384 UTF-8 bytes; whitespace is preserved.
-The finish request body is capped at 128 KiB to accommodate JSON escaping. Other
+Finish requests may include an optional structured `validation` report (at most
+five checks, 2 KiB per log, and 64 KiB serialized JSON). Reports are validated; a
+failed report cannot accompany a completed execution. Final output/error text
+retains its 16 KiB limit. The finish request body is capped at 256 KiB to
+accommodate escaped text and check reports. Other
 JSON endpoints, including execution creation, retain the 8 KiB limit. Store final
 answers and concise error messages, not credentials or private model reasoning.
 
-SQLite schema version 2 adds execution records and migrates version 1 databases
+SQLite schema version 3 adds validation to execution records and migrates v1/v2 databases
 without deleting existing records. Back up a stopped database before upgrading;
 older application versions reject the new schema. This milestone allows **one
 execution per task**; create a new task to retry. Running executions remain
@@ -428,6 +500,8 @@ src/executions.ts   Execution validation and atomic task/result lifecycle
 src/codex-worker.ts Polling, Codex invocation, and result reporting
 src/worker-cli.ts    Worker startup and shutdown
 src/coding-runner.ts Isolated Codex editing and durable local coding results
+src/validation.ts    Check configuration, report types, and API validation
+src/validation-runner.ts Bounded sequential command execution and outcomes
 src/workspaces.ts    Durable per-task Git branch/worktree preparation
 src/workspace-cli.ts Workspace preparation command
 src/demo.ts         Two-agent workflow and saved-result verification
