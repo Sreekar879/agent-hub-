@@ -5,7 +5,8 @@ A small, local agent coordination project built incrementally in TypeScript.
 Inspired by Agent Relay's coordination use case, this is an independent implementation,
 not a fork. The service currently provides an HTTP foundation, persistent agent
 registration, live WebSocket messaging, and task assignment/status tracking.
-Agents must perform the work themselves; the hub does not execute tasks.
+Agents perform the work themselves; the hub records and routes it. An optional
+Codex worker now handles assigned read-only repository questions.
 
 ## Run the complete demo
 
@@ -86,6 +87,77 @@ PORT=4000 npm start
 The server binds to `127.0.0.1` for local development. Stop it with Ctrl+C.
 `npm run dev` builds once and watches the compiled JavaScript; after editing TypeScript,
 run `npm run build` in a second terminal to trigger a restart.
+
+## Codex worker (Task 10)
+
+The optional worker polls Agent Hub for assignments and runs real Codex requests.
+Start the server and worker in separate terminals from this project directory:
+
+```sh
+# Terminal 1 (restart an older server to load the execution API):
+npm run build
+npm start
+
+# Terminal 2 (requires a compatible Codex CLI and working login):
+npm run worker
+```
+
+Open http://127.0.0.1:3000/, refresh the dashboard, and select **Create task**.
+Assign a question such as "Summarize this project's purpose and limitations" to
+**codex-worker**. The worker prints its registered ID and execution-result URL.
+Task status changes from pending to running to completed or failed. Read the
+saved output through `GET /tasks/<task-id>/executions` or the printed
+`GET /executions/<execution-id>` URL; dashboard output views are a later milestone.
+
+This milestone answers **read-only questions from file excerpts**. At startup it
+reads up to 8 KiB of `package.json` and 16 KiB of `README.md` from `WORKER_REPO`.
+Only that snapshot and each assigned question are placed in the prompt. Codex
+runs in a temporary directory with a read-only sandbox, ignores user config,
+and is instructed to use no tools or change files. It does not inspect the full
+source tree or implement code changes. Restart the worker to refresh its snapshot.
+Tasks needing unavailable context or edits receive an explanation of the limitation;
+`completed` means a final answer was saved, not that requested code was changed.
+Each assignment may consume your Codex account usage. Claude is never invoked.
+
+```sh
+# One poll, processing at most one assignment (exits if none are pending):
+npm run worker -- --once
+
+# Optional configuration:
+HUB_URL=http://127.0.0.1:4000 WORKER_NAME=codex-reader \
+  WORKER_REPO=/absolute/path/to/project npm run worker
+```
+
+`HUB_URL` defaults to `http://127.0.0.1:3000` and must be a loopback HTTP origin.
+`WORKER_NAME` defaults to `codex-worker`; restarts reuse the same registered name
+(case insensitive). `WORKER_REPO` defaults to the current directory. `CODEX_BIN`
+selects a CLI executable path; it is not a shell command. `WORKER_POLL_MS` defaults
+to 2000 and accepts 100–60000. The preflight checks CLI capabilities before
+registering or claiming work. Registration is not proof of a live process.
+
+The worker handles one task at a time and claims it through the transactional
+execution-start API before invoking Codex. Competing workers cannot both claim
+the same task. Terminal tasks, other agents' tasks, and already-running tasks
+are skipped. The CLI has a three-minute timeout and 4 MiB output limit. Empty or
+over-16-KiB final answers are reported as failures without silently truncating.
+Only the final answer or a generic error is stored, never intermediate events.
+
+Ctrl+C/SIGTERM stops polling, cancels an active Codex subprocess, and attempts to
+save a failed execution. HTTP calls have five-second deadlines. If a final report's
+response is lost, the worker reads the saved execution and retries reporting up
+to three times; it does not rerun Codex. If the claim or saved result cannot be
+confirmed, it exits instead of taking another task. An abrupt crash or unavailable
+hub can leave a running execution and lose an unsaved answer. There are no leases,
+automatic recovery, or automatic task retries; inspect that execution, mark it
+failed if appropriate, and create a new task deliberately. Worker identity is not
+authentication; run this only with the trusted local hub.
+
+Validation on December 28, 2026: a task created through the browser dashboard was
+completed by real Codex, displayed as completed, and its saved answer survived
+reopening SQLite. Tracked/nonignored project files were unchanged. Automated
+worker tests use simulated subprocesses and cover competing claims, cancellation,
+provider errors, oversized output, and lost claim/report responses without model
+charges. Live demo databases are stored in the gitignored `data/` directory.
 
 ## Browser dashboard
 
@@ -236,6 +308,8 @@ src/realtime.ts     WebSocket identity binding and direct message routing
 src/tasks.ts        SQLite-backed assignments and validated task transitions
 src/storage.ts      Schema initialization and prepared SQLite statements
 src/executions.ts   Execution validation and atomic task/result lifecycle
+src/codex-worker.ts Polling, Codex invocation, and result reporting
+src/worker-cli.ts    Worker startup and shutdown
 src/demo.ts         Two-agent workflow and saved-result verification
 src/demo-client.ts  Buffered WebSocket client used by the demo
 src/demo-cli.ts     Standalone demo command
