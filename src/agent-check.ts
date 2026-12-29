@@ -4,9 +4,10 @@ export type Provider = 'codex' | 'claude';
 
 /** Bounded, shell-free CLI invocation. Never prints raw provider event streams. */
 export function runProcess(command: string, args: string[], options: {
-  cwd: string; input?: string; timeoutMs?: number; maxBytes?: number;
+  cwd: string; input?: string; timeoutMs?: number; maxBytes?: number; signal?: AbortSignal;
 }): Promise<string> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) { reject(new Error('CLI cancelled')); return; }
     const child = spawn(command, args, { cwd: options.cwd, shell: false,
       detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     const chunks: Buffer[] = [];
@@ -20,6 +21,8 @@ export function runProcess(command: string, args: string[], options: {
         else child.kill('SIGKILL');
       } catch { /* Process may have exited before the signal. */ }
     };
+    const abort = (): void => stop('CLI cancelled');
+    options.signal?.addEventListener('abort', abort, { once: true });
     const timer = setTimeout(() => stop('CLI timed out'), options.timeoutMs ?? 180_000);
     child.stdout.on('data', (chunk: Buffer) => {
       size += chunk.length;
@@ -33,10 +36,12 @@ export function runProcess(command: string, args: string[], options: {
     child.stdin.on('error', () => { /* An early CLI exit can close stdin. */ });
     child.on('error', () => {
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abort);
       reject(new Error('Cannot start CLI; check the executable path and installation'));
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abort);
       if (failure) reject(failure);
       else if (code !== 0) reject(new Error(`CLI exited unsuccessfully (${code ?? 'signal'}); check login, account access, and CLI configuration`));
       else resolve(Buffer.concat(chunks).toString('utf8'));
@@ -94,11 +99,11 @@ export function parseAnswer(provider: Provider, output: string): string {
   return answer.trim();
 }
 
-export async function checkAgent(provider: Provider, executable: string, cwd: string, prompt: string): Promise<string> {
+export async function checkAgent(provider: Provider, executable: string, cwd: string, prompt: string, signal?: AbortSignal): Promise<string> {
   const { args, requiredFlags } = invocation(provider);
-  const help = await runProcess(executable, provider === 'codex' ? ['exec', '--help'] : ['--help'], { cwd, timeoutMs: 15_000 });
+  const help = await runProcess(executable, provider === 'codex' ? ['exec', '--help'] : ['--help'], { cwd, timeoutMs: 15_000, ...(signal ? { signal } : {}) });
   if (requiredFlags.some((flag) => !help.includes(flag))) {
     throw new Error('CLI lacks required restricted-run options; update it or select a newer executable with CODEX_BIN / CLAUDE_BIN');
   }
-  return parseAnswer(provider, await runProcess(executable, args, { cwd, input: prompt }));
+  return parseAnswer(provider, await runProcess(executable, args, { cwd, input: prompt, ...(signal ? { signal } : {}) }));
 }
