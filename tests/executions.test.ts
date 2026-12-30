@@ -121,7 +121,7 @@ test('execution routes enforce missing records, methods, content type, JSON and 
   const path = `${h.base}/executions/${execution.id}`;
   assert.equal((await fetch(path, { method: 'PATCH', body: '{}' })).status, 415);
   assert.equal((await fetch(path, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{broken' })).status, 400);
-  assert.equal((await h.write(`/executions/${execution.id}`, 'PATCH', { status: 'completed', output: 'x'.repeat(262144) })).status, 413);
+  assert.equal((await h.write(`/executions/${execution.id}`, 'PATCH', { status: 'completed', output: 'x'.repeat(524288) })).status, 413);
 });
 
 test('running executions and terminal results survive reopening the database', (t) => {
@@ -199,7 +199,7 @@ test('schema v1 migration preserves agents, tasks and messages and supports new 
     const runs = new ExecutionRegistry(storage);
     assert.equal(runs.start('t', { provider: 'codex', agentId: 'a' }).status, 'running');
     const verify = new DatabaseSync(path);
-    assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 3);
+    assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 4);
     verify.close();
   } finally { storage.close(); }
 });
@@ -243,7 +243,7 @@ test('schema v2 migration preserves existing execution results with null validat
   const saved = h.runs.finish(run.id, { status: 'completed', output: 'Legacy answer' });
   original.close();
   const db = new DatabaseSync(path);
-  db.exec('ALTER TABLE executions DROP COLUMN validation; PRAGMA user_version = 2;');
+  db.exec('ALTER TABLE executions DROP COLUMN changes; ALTER TABLE executions DROP COLUMN validation; PRAGMA user_version = 2;');
   db.close();
   const migrated = new Storage(path);
   try {
@@ -251,4 +251,40 @@ test('schema v2 migration preserves existing execution results with null validat
     assert.equal(migrated.task(h.task.id)?.status, 'completed');
     assert.equal(migrated.agent(h.agent.id)?.name, h.agent.name);
   } finally { migrated.close(); }
+});
+
+test('change snapshots survive SQLite reopening and schema v3 migration preserves validation', (t) => {
+  const path = file(t);
+  const first = new Storage(path);
+  const h = setup(first);
+  const run = h.runs.start(h.task.id, { provider: 'codex', agentId: h.agent.id });
+  const saved = h.runs.finish(run.id, { status: 'completed', output: 'Done', validation: passedValidation });
+  first.close();
+  const db = new DatabaseSync(path);
+  db.exec('ALTER TABLE executions DROP COLUMN changes; PRAGMA user_version = 3;'); db.close();
+  const migrated = new Storage(path);
+  assert.deepEqual(new ExecutionRegistry(migrated).get(run.id), saved);
+  const agent = migrated.agent(h.agent.id)!;
+  const tasks = new TaskRegistry(new AgentRegistry(migrated));
+  const next = tasks.create({ title: 'Changes', agentId: agent.id });
+  const runs = new ExecutionRegistry(migrated);
+  const started = runs.start(next.id, { provider: 'codex', agentId: agent.id });
+  const changes = { branch: 'codex/task-test', baseCommit: 'a'.repeat(40), patch: '-old\n+new\n', truncated: false };
+  const result = runs.finish(started.id, { status: 'failed', error: 'Test failed', changes });
+  migrated.close();
+  const reopened = new Storage(path);
+  try { assert.deepEqual(new ExecutionRegistry(reopened).get(started.id), result); }
+  finally { reopened.close(); }
+});
+
+test('change snapshot API rejects unexpected fields and stores only submitted preview data', async (t) => {
+  const h = await harness(t);
+  const { execution } = await (await h.write(h.path, 'POST', { provider: 'codex', agentId: h.agent.id })).json() as { execution: Execution };
+  const path = `/executions/${execution.id}`;
+  const changes = { branch: 'test', baseCommit: 'a'.repeat(40), patch: '<script>inert</script>', truncated: true };
+  for (const bad of [null, { ...changes, path: '/etc/passwd' }, { ...changes, patch: 'x'.repeat(32769) }]) {
+    assert.equal((await h.write(path, 'PATCH', { status: 'completed', output: 'Done', changes: bad })).status, 400);
+  }
+  assert.equal((await h.write(path, 'PATCH', { status: 'completed', output: 'Done', changes })).status, 200);
+  assert.deepEqual((await (await fetch(h.base + path)).json()).execution.changes, changes);
 });

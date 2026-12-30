@@ -41,6 +41,13 @@
       <div class="dialog-actions"><button id="cancel-task" type="button" class="secondary">Cancel</button><button id="submit-task" class="primary" type="submit">Create task</button></div>
     </form>
   </dialog>
+  <dialog id="review-dialog" aria-labelledby="review-title">
+    <div class="dialog-heading"><h2 id="review-title">Execution results</h2><button id="close-review" type="button" aria-label="Close results" class="icon-button">×</button></div>
+    <p id="review-task" class="muted"></p>
+    <div class="sync-row review-sync"><span id="review-status" role="status" aria-live="polite"></span><button id="refresh-review" class="text-button">Refresh results</button></div>
+    <p id="review-error" class="error-banner" role="alert" hidden></p>
+    <div id="review-content"></div>
+  </dialog>
   <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
 </body>
 </html>

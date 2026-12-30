@@ -17,6 +17,12 @@ function renderTasks() {
     const row = element('article', 'task-row');
     const copy = element('div', 'task-copy');
     copy.append(element('h3', '', task.title), element('p', '', `${name(task.agentId)} · ${date(task.createdAt)}`));
+    const review = element('button', 'text-button review-button', 'View results');
+    review.type = 'button';
+    review.dataset.taskId = task.id;
+    review.setAttribute('aria-label', `View results for ${task.title}`);
+    review.addEventListener('click', () => openReview(task));
+    copy.append(review);
     row.append(element('span', 'task-icon', task.status === 'completed' ? '✓' : '□'), copy, element('span', `badge ${task.status}`, task.status));
     return row;
   }));
@@ -71,6 +77,7 @@ async function refresh() {
     const [agents, tasks, messages] = await Promise.all([api('/agents'), api('/tasks'), api('/messages')]);
     snapshot = { agents: agents.agents, tasks: tasks.tasks, messages: messages.messages };
     render();
+    if ($('review-dialog').open) void refreshReview();
     $('connection-error').hidden = true;
     $('sync-status').textContent = `Updated ${new Date().toLocaleTimeString()} · refreshes every 5s`;
   } catch {
@@ -115,3 +122,98 @@ $('task-form').addEventListener('submit', async (event) => {
 });
 void refresh();
 setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
+
+// Saved API snapshots only: result paths are never fetched or treated as links.
+let selectedTask;
+let reviewGeneration = 0;
+let reviewRequest = 0;
+let lastReview = null;
+function block(title, text) {
+  const section = element('section', 'review-section');
+  section.append(element('h3', '', title), element('pre', 'review-text', text));
+  return section;
+}
+function renderReview(executions) {
+  if (!executions.length) { empty('review-content', 'No execution recorded yet. This task may be pending or managed without a worker.'); return; }
+  $('review-content').replaceChildren(...executions.map((execution) => {
+    const article = element('article', 'execution-review');
+    const meta = element('div', 'execution-meta');
+    meta.append(element('span', `badge ${execution.status}`, execution.status), element('span', '', `${execution.provider} · ${name(execution.agentId)}`));
+    article.append(meta, element('p', 'review-meta', `Execution ${execution.id}`),
+      element('p', 'review-meta', `Started ${date(execution.startedAt)} · ${execution.finishedAt ? `Finished ${date(execution.finishedAt)}` : 'Still running'}`));
+    if (execution.output) article.append(block('Result', execution.output));
+    if (execution.error) article.append(block('Failure', execution.error));
+    if (execution.status === 'running') article.append(element('p', 'review-note', 'The worker has not reported a final result. Results refresh while this dialog is open.'));
+    const validation = element('section', 'review-section');
+    validation.append(element('h3', '', 'Validation'));
+    const report = execution.validation;
+    validation.append(element('p', 'review-note', report ? `Validation: ${report.status.replaceAll('_', ' ')}` : 'No validation report recorded. This does not mean tests passed.'));
+    for (const check of report?.checks ?? []) {
+      const details = element('details', 'check-result');
+      details.append(element('summary', '', `${check.name} — ${check.status.replaceAll('_', ' ')} · ${check.durationMs} ms`),
+        element('pre', 'review-text', JSON.stringify([check.command, ...check.args])),
+        element('p', 'review-meta', `Exit: ${check.exitCode ?? '—'} · Signal: ${check.signal ?? '—'} · Timeout: ${check.timeoutMs} ms`),
+        element('pre', 'review-text check-log', check.log || '(No captured output)'));
+      if (check.logTruncated) details.append(element('p', 'review-warning', 'Log truncated: only a prefix was saved.'));
+      validation.append(details);
+    }
+    article.append(validation);
+    const changes = execution.changes;
+    if (changes) {
+      const diff = element('section', 'review-section');
+      diff.append(element('h3', '', 'Code changes'), element('p', 'review-meta', `Branch: ${changes.branch}`),
+        element('p', 'review-meta', `Base: ${changes.baseCommit}`),
+        element('p', 'review-note', 'Saved snapshot at the end of this run, not a live view. Review before committing or merging.'));
+      if (changes.truncated) diff.append(element('p', 'review-warning', 'Incomplete preview: content was truncated or omitted. Inspect the worktree for the full changes.'));
+      const pre = element('pre', 'diff-preview');
+      pre.tabIndex = 0;
+      pre.setAttribute('aria-label', 'Saved code diff');
+      for (const line of (changes.patch || '(No changes captured)').split('\n')) {
+        pre.append(element('span', line.startsWith('+') ? 'diff-added' : line.startsWith('-') ? 'diff-removed' : line.startsWith('@@') ? 'diff-hunk' : '', line + '\n'));
+      }
+      diff.append(pre);
+      article.append(diff);
+    } else article.append(block('Code changes', 'No diff snapshot recorded for this execution. Older runs and read-only runs may not have one.'));
+    return article;
+  }));
+}
+function openReview(task) {
+  selectedTask = task;
+  reviewGeneration++;
+  lastReview = null;
+  $('review-task').textContent = task.title;
+  $('review-error').hidden = true;
+  empty('review-content', 'Loading results…');
+  $('review-dialog').showModal();
+  $('close-review').focus();
+  void refreshReview();
+}
+async function refreshReview() {
+  if (!$('review-dialog').open || !selectedTask) return;
+  const generation = reviewGeneration;
+  const request = ++reviewRequest;
+  $('review-status').textContent = 'Refreshing results…';
+  $('refresh-review').disabled = true;
+  try {
+    const { executions } = await api(`/tasks/${encodeURIComponent(selectedTask.id)}/executions`);
+    if (generation !== reviewGeneration || request !== reviewRequest || !$('review-dialog').open) return;
+    const serialized = JSON.stringify(executions);
+    if (serialized !== lastReview) { renderReview(executions); lastReview = serialized; }
+    $('review-error').hidden = true;
+    $('review-status').textContent = `Updated ${new Date().toLocaleTimeString()}`;
+  } catch {
+    if (generation !== reviewGeneration || request !== reviewRequest || !$('review-dialog').open) return;
+    $('review-error').textContent = 'Could not load results. Previously loaded results may be out of date. Select Refresh results to retry.';
+    $('review-error').hidden = false;
+    $('review-status').textContent = 'Results unavailable';
+  } finally {
+    if (generation === reviewGeneration && request === reviewRequest) $('refresh-review').disabled = false;
+  }
+}
+$('refresh-review').addEventListener('click', refreshReview);
+$('close-review').addEventListener('click', () => $('review-dialog').close());
+$('review-dialog').addEventListener('close', () => {
+  reviewGeneration++;
+  const button = [...document.querySelectorAll('.review-button')].find((node) => node.dataset.taskId === selectedTask?.id);
+  (button ?? $('task-filter')).focus();
+});

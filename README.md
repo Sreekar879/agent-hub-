@@ -107,7 +107,7 @@ Assign a question such as "Summarize this project's purpose and limitations" to
 **codex-worker**. The worker prints its registered ID and execution-result URL.
 Task status changes from pending to running to completed or failed. Read the
 saved output through `GET /tasks/<task-id>/executions` or the printed
-`GET /executions/<execution-id>` URL; dashboard output views are a later milestone.
+`GET /executions/<execution-id>` URL; select View results on its dashboard task row.
 
 This milestone answers **read-only questions from file excerpts**. At startup it
 reads up to 8 KiB of `package.json` and 16 KiB of `README.md` from `WORKER_REPO`.
@@ -248,8 +248,8 @@ On success, `GET /executions/<id>` contains a bounded final summary, changed-fil
 status (including untracked files), worktree path, branch, and base commit. Large
 summaries/status lists are explicitly truncated. Inspect files with
 `git -C <workspace-path> diff` and `git -C <workspace-path> status --short`;
-untracked files must be opened separately. The dashboard currently shows task
-status; a dedicated result/diff view is a later task.
+untracked files must be opened separately. The dashboard task row’s View results button opens the saved output,
+validation report, and diff preview.
 
 A local `<task-uuid>.run.json` record in the Git common directory's
 `agent-hub-workspaces/` folder is created exclusively before invoking Codex and
@@ -336,13 +336,52 @@ replay. Lost report responses are reconciled against both the result text and
 validation report. Neither Codex nor commands rerun during report retries.
 
 `GET /executions/<id>` and `GET /tasks/<id>/executions` expose saved outcomes now;
-Task 14 will add the dashboard result view. SQLite schema version 3 preserves
+The dashboard View results dialog presents these saved outcomes. SQLite schema version 4 preserves
 existing agents, tasks, messages, and execution results while adding validation
 storage. Tests cover passing/failing commands, cancellation, timeouts, output
 bounds, missing executables, report retries, persistence, and v1/v2 migration.
 A live smoke test on December 29, 2026 used real Codex to fix a calculator, then
 ran configured Node assertions and verified matching persisted check outcomes
 while the primary checkout remained unchanged.
+
+## Task review and saved diffs (Task 14)
+
+Select **View results** on any task to open its execution review. The dialog shows
+execution status, provider, timestamps, final output or failure, and each
+validation command’s outcome, duration, exit details, and expandable logs.
+Missing validation reports are explicitly identified and never treated as passed.
+Pending tasks without executions and running executions have their own states.
+
+The coding worker now saves a **32 KiB maximum diff preview** from the pinned
+base to the final worktree, including tracked edits/deletions and up to 100
+nonignored new files. New text files are shown as additions without staging them.
+Untracked binary and non-regular files (including symlinks) are represented by
+omission notices; symlinks are not followed. External Git diff drivers and text
+conversion are disabled. Oversized previews and omissions display an incomplete
+preview warning. This is a review aid, not a guaranteed apply-ready patch; inspect
+the worktree for full changes. A successfully captured empty preview is distinct
+from a missing snapshot.
+
+Snapshots are captured after validation on normal completion and, when possible,
+after failure/cancellation to expose partial edits. They are saved in the local
+run record and execution’s `changes` field (`branch`, `baseCommit`, `patch`,
+`truncated`). Old/read-only executions use `changes: null`. Snapshots remain
+available after server restart or worktree removal and do not update when files
+later change. They can contain source code and nonignored new files; review what
+you allow agents to work on. The server reads stored results only: it never opens
+an arbitrary file path supplied through the API or dashboard.
+
+The dialog refreshes alongside the workspace every five seconds while visible,
+with a manual **Refresh results** action. Failed refreshes preserve prior data and
+show a stale-data notice. Switching/closing tasks discards late responses. Escape
+closes the dialog and returns focus to the task action. Output, logs, paths, and
+diffs are rendered as plain text, including any embedded HTML or Markdown.
+The layout supports mobile screens and scrollable code previews.
+
+SQLite schema version 4 adds change snapshots while preserving earlier records
+and validation reports. Restart the hub with the updated code before starting an
+updated worker. No commit, push, or merge controls are included; Task 15 adds the
+user-approved handoff workflow.
 
 ## Browser dashboard
 
@@ -466,7 +505,7 @@ curl http://127.0.0.1:3000/executions/<execution-id>
 These GET routes also accept HEAD. The list returns `{"executions":[]}` for a task
 without an execution; missing tasks/executions return 404. Each execution includes
 `id`, `taskId`, `agentId`, `provider`, `status`, `output`, `error`, `startedAt`,
-`finishedAt`, and `validation`. Output/error and finish time are null while running. Only output is
+`finishedAt`, `validation`, and `changes`. Output/error and finish time are null while running. Only output is
 set for success; only error is set for failure. Clients cannot supply timestamps,
 IDs, or change the provider after creation.
 
@@ -474,12 +513,14 @@ Output/error must be nonblank and at most 16,384 UTF-8 bytes; whitespace is pres
 Finish requests may include an optional structured `validation` report (at most
 five checks, 2 KiB per log, and 64 KiB serialized JSON). Reports are validated; a
 failed report cannot accompany a completed execution. Final output/error text
-retains its 16 KiB limit. The finish request body is capped at 256 KiB to
-accommodate escaped text and check reports. Other
+retains its 16 KiB limit. An optional `changes` snapshot accepts a branch, base
+commit, a patch up to 32 KiB, and a truncation flag; unexpected fields are rejected.
+The finish request body is capped at 512 KiB to accommodate JSON escaping of
+result text, validation reports, and diff previews. Other
 JSON endpoints, including execution creation, retain the 8 KiB limit. Store final
 answers and concise error messages, not credentials or private model reasoning.
 
-SQLite schema version 3 adds validation to execution records and migrates v1/v2 databases
+SQLite schema version 4 adds change snapshots and migrates v1/v2/v3 databases
 without deleting existing records. Back up a stopped database before upgrading;
 older application versions reject the new schema. This milestone allows **one
 execution per task**; create a new task to retry. Running executions remain
@@ -500,6 +541,7 @@ src/executions.ts   Execution validation and atomic task/result lifecycle
 src/codex-worker.ts Polling, Codex invocation, and result reporting
 src/worker-cli.ts    Worker startup and shutdown
 src/coding-runner.ts Isolated Codex editing and durable local coding results
+src/changes.ts       Bounded Git diff capture and change snapshot validation
 src/validation.ts    Check configuration, report types, and API validation
 src/validation-runner.ts Bounded sequential command execution and outcomes
 src/workspaces.ts    Durable per-task Git branch/worktree preparation

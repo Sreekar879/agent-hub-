@@ -121,7 +121,8 @@ export class WorkerClient {
           const { execution } = await this.request<{ execution: Execution }>(path);
           if (execution.status === result.status &&
               (result.status === 'completed' ? execution.output === result.output : execution.error === result.error) &&
-              JSON.stringify(execution.validation) === JSON.stringify(result.validation ?? null)) return;
+              JSON.stringify(execution.validation) === JSON.stringify(result.validation ?? null) &&
+              JSON.stringify(execution.changes) === JSON.stringify(result.changes ?? null)) return;
           if (execution.status !== 'running') throw new Error('Conflicting terminal result');
         } catch { /* Retry only the report, never the model invocation. */ }
         if (attempt < 2) await delay(250);
@@ -158,11 +159,13 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
             const answer = await runner.run(task.title, signal, task);
             result = typeof answer === 'string' ? { status: 'completed', output: answer } : answer;
             if (signal.aborted) result = { status: 'failed', error: 'Worker stopped before completion',
-              ...(result.validation ? { validation: result.validation } : {}) };
+              ...(result.validation ? { validation: result.validation } : {}),
+              ...(result.changes ? { changes: result.changes } : {}) };
             const text = result.status === 'completed' ? result.output : result.error;
             if (!text.trim() || Buffer.byteLength(text) > 16384) {
               result = { status: 'failed', error: 'Codex returned empty output or output exceeding 16384 UTF-8 bytes',
-                ...(result.validation ? { validation: result.validation } : {}) };
+                ...(result.validation ? { validation: result.validation } : {}),
+              ...(result.changes ? { changes: result.changes } : {}) };
             }
           } catch {
             // Never persist raw CLI diagnostics or intermediate model events.
