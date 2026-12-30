@@ -553,7 +553,8 @@ status, and either final output or an error. These endpoints record worker repor
 they do not invoke models or verify that a provider performed work. The CLI
 connection check remains independent. Dashboard result views come in a later task.
 
-Start an execution for a **pending** task using its currently assigned agent:
+Start an execution for a **pending, ready** task using its currently assigned agent
+(the prerequisite, if present, must be completed):
 
 ```sh
 curl -i http://127.0.0.1:3000/tasks/<task-id>/executions \
@@ -607,7 +608,7 @@ result text, validation reports, and diff previews. Other
 JSON endpoints, including execution creation, retain the 8 KiB limit. Store final
 answers and concise error messages, not credentials or private model reasoning.
 
-SQLite schema version 4 adds change snapshots and migrates v1/v2/v3 databases
+SQLite schema version 5 retains change snapshots, adds task dependencies, and migrates v1/v2/v3/v4 databases
 without deleting existing records. Back up a stopped database before upgrading;
 older application versions reject the new schema. This milestone allows **one
 execution per task**; create a new task to retry. Running executions remain
@@ -779,7 +780,10 @@ curl http://127.0.0.1:3000/tasks/<task-id>
 ```
 
 Creation returns HTTP 201, a `Location: /tasks/<id>` header, and `{"task":{...}}`.
-Each task has `id`, `title`, `agentId`, `status`, `createdAt`, and `updatedAt`.
+Each task has `id`, `title`, `agentId`, `status`, `createdAt`, `updatedAt`,
+`dependsOnTaskId`, and `dependencyStatus`. The last two fields are null for tasks
+without prerequisites; `dependencyStatus` is computed from the prerequisite’s
+current state on each read.
 Titles are trimmed and must contain 1–200 JavaScript string characters. Unknown
 creation fields are rejected. Listing returns `{"tasks":[...]}` in creation order;
 reading one task returns `{"task":{...}}`. Both GET routes also support HEAD.
@@ -814,6 +818,60 @@ launch agents, or prove that work was performed. Clients can poll GET /tasks and
 report progress through PATCH. As with the other local APIs, any caller can make
 updates; agent IDs are not authentication. Task records persist in SQLite across restarts, including assignments and terminal states.
 
+
+## Task dependencies (Task 16A)
+
+Create a prerequisite first, then assign a dependent task to another registered
+agent. The dashboard Create task form offers **Wait for task (optional)**, or use:
+
+```sh
+curl -i http://127.0.0.1:3000/tasks \
+  -H 'Content-Type: application/json' \
+  -d '{"title":"Review the implementation","agentId":"<reviewer agent id>","dependsOnTaskId":"<implementation task id>"}'
+```
+
+`dependsOnTaskId` is optional; omit it or send null for an independent task. A
+non-null value must identify an existing task in this hub. Invalid values return
+400, unknown prerequisite IDs return 404. Dependencies are immutable after
+creation, and callers cannot supply task IDs. Each task has at most one
+prerequisite; chains and multiple children of a single task are supported.
+Depending only on existing tasks, with no dependency edits, prevents cycles.
+Multiple prerequisites per task are not supported in this milestone.
+
+A dependent task remains **pending** while its prerequisite is pending/running.
+It becomes eligible to run when the prerequisite reaches **completed**. If the
+prerequisite fails, the dependent stays pending and the dashboard explains
+**Blocked: prerequisite failed**. There is no automatic failure propagation,
+retry, reassignment, or reset. To retry a failed workflow, create a new builder
+task and a new dependent task pointing to it. Reassigning a pending task preserves
+its prerequisite and does not bypass the gate.
+
+Both `PATCH /tasks/:id` to running and `POST /tasks/:id/executions` return 409 while
+blocked. The storage writes repeat the prerequisite check atomically, including
+when multiple workers/connections compete; a rejected claim creates no execution.
+Workers skip blocked tasks and continue to other ready assignments. Persistent
+workers discover newly eligible tasks on their next poll. `--once` exits with
+zero processed tasks when no assignment is ready; it does not wait for a build.
+
+GET task/list responses include read-only `dependencyStatus` from the current
+prerequisite state. That field can change without changing the dependent task's
+`updatedAt`; poll the response rather than using that timestamp alone as a cache
+key. The dashboard shows prerequisite titles as plain text and preserves the
+selected prerequisite across polling and failed submissions.
+
+**This step schedules work; it does not yet implement code review.** Completion
+is the prerequisite task's terminal status, including manually completed tasks;
+it does not independently guarantee passing tests or a code snapshot. Task 16B
+will add a review worker that reads the builder's actual changes and results.
+Existing generic workers do not automatically receive prerequisite output or
+reuse its worktree. Agent IDs remain assignment labels, not authentication.
+
+SQLite schema version 5 adds a nullable self-reference to tasks. Existing tasks
+migrate with no dependency; agents, messages, executions, validation reports and
+saved diffs are preserved. Stop and back up an existing database before upgrading,
+then restart the server and workers together. Older server versions reject v5
+databases. Tests use separate databases; no existing demo database is migrated
+by the test suite.
 
 ## SQLite persistence and message history
 

@@ -199,7 +199,7 @@ test('schema v1 migration preserves agents, tasks and messages and supports new 
     const runs = new ExecutionRegistry(storage);
     assert.equal(runs.start('t', { provider: 'codex', agentId: 'a' }).status, 'running');
     const verify = new DatabaseSync(path);
-    assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 4);
+    assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 5);
     verify.close();
   } finally { storage.close(); }
 });
@@ -243,7 +243,7 @@ test('schema v2 migration preserves existing execution results with null validat
   const saved = h.runs.finish(run.id, { status: 'completed', output: 'Legacy answer' });
   original.close();
   const db = new DatabaseSync(path);
-  db.exec('ALTER TABLE executions DROP COLUMN changes; ALTER TABLE executions DROP COLUMN validation; PRAGMA user_version = 2;');
+  db.exec('ALTER TABLE tasks DROP COLUMN dependsOnTaskId; ALTER TABLE executions DROP COLUMN changes; ALTER TABLE executions DROP COLUMN validation; PRAGMA user_version = 2;');
   db.close();
   const migrated = new Storage(path);
   try {
@@ -261,7 +261,7 @@ test('change snapshots survive SQLite reopening and schema v3 migration preserve
   const saved = h.runs.finish(run.id, { status: 'completed', output: 'Done', validation: passedValidation });
   first.close();
   const db = new DatabaseSync(path);
-  db.exec('ALTER TABLE executions DROP COLUMN changes; PRAGMA user_version = 3;'); db.close();
+  db.exec('ALTER TABLE tasks DROP COLUMN dependsOnTaskId; ALTER TABLE executions DROP COLUMN changes; PRAGMA user_version = 3;'); db.close();
   const migrated = new Storage(path);
   assert.deepEqual(new ExecutionRegistry(migrated).get(run.id), saved);
   const agent = migrated.agent(h.agent.id)!;

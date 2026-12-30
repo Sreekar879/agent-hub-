@@ -37,6 +37,8 @@
       <p class="muted">Assign work to a registered agent. New tasks start pending.</p>
       <label for="task-title">Task title</label><input id="task-title" name="title" required maxlength="200" placeholder="What needs to get done?">
       <label for="task-agent">Assign to</label><select id="task-agent" name="agentId" required></select>
+      <label for="task-dependency">Wait for task (optional)</label><select id="task-dependency" name="dependsOnTaskId"><option value="">None — ready immediately</option></select>
+      <p class="panel-note">Starts only after this prerequisite completes. This choice cannot be changed later.</p>
       <p id="form-error" role="alert" class="form-error" hidden></p>
       <div class="dialog-actions"><button id="cancel-task" type="button" class="secondary">Cancel</button><button id="submit-task" class="primary" type="submit">Create task</button></div>
     </form>

@@ -148,7 +148,8 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
     do {
       if (signal.aborted) break;
       const { tasks } = await client.request<{ tasks: Task[] }>('/tasks');
-      const task = tasks.find((task) => task.agentId === agent.id && task.status === 'pending');
+      const task = tasks.find((task) => task.agentId === agent.id && task.status === 'pending' &&
+        (!task.dependsOnTaskId || task.dependencyStatus === 'completed'));
       if (task && !signal.aborted) {
         const execution = await client.claim(task, agent.id);
         if (execution) {
@@ -176,7 +177,7 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
           if (result.status === 'failed') failed++;
           log(`Task ${task.id}: ${result.status}. Result: ${config.baseUrl}/executions/${execution.id}`);
         }
-      } else if (config.once) log('No pending assignments for this worker.');
+      } else if (config.once) log('No ready assignments for this worker (pending tasks may be waiting on a prerequisite).');
       if (config.once || signal.aborted) break;
       try { await delay(config.pollMs, undefined, { signal }); }
       catch { if (!signal.aborted) throw new Error('Worker polling interrupted'); }
