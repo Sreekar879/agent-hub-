@@ -470,6 +470,89 @@ GitHub API fixture. They cover explicit approval, stale snapshots, revalidation,
 primary-checkout preservation, collision rejection, and retry/recovery. A live
 GitHub handoff requires the operator credentials described above.
 
+## Read-only code review worker (Task 16B)
+
+Run a separate Codex reviewer alongside a coding worker:
+
+```sh
+WORKER_MODE=review WORKER_NAME=codex-reviewer npm run worker
+# Or process at most one currently ready review:
+WORKER_MODE=review WORKER_NAME=codex-reviewer npm run worker -- --once
+```
+
+`CODEX_BIN`, `HUB_URL`, `WORKER_POLL_MS`, and existing Codex account/login setup
+apply. Review mode defaults to the distinct `codex-reviewer` agent name.
+`WORKER_REPO` is not read in review mode; the reviewer runs in a temporary
+folder outside the builder checkout. Nonempty `WORKER_CHECKS` is rejected:
+reviewers do not run validation commands. Use different worker identities for
+builder and reviewer. Avoid sharing an identity across modes.
+
+1. Start the coding worker and review worker so both agents are registered.
+2. Create an implementation task assigned to the coding worker.
+3. Create a review task assigned to `codex-reviewer`, choosing the implementation
+   task under **Wait for task (optional)** or supplying its `dependsOnTaskId`.
+4. The reviewer waits until the builder completes. Select **View results** on the
+   review task to read the verdict, findings, source execution, and limitations.
+   **View builder results** opens the original saved diff and check logs.
+
+The worker fetches the prerequisite task's completed execution and sends its
+saved diff, builder summary, and validation report to Codex. It never follows a
+workspace path in that output, reads the builder worktree, or changes a checkout.
+The Codex CLI runs with `--ignore-user-config`, `--ephemeral`, a read-only sandbox,
+`approval_policy="never"`, and web search disabled. Its prompt instructs it to use
+only the supplied evidence, treat code/comments/logs as data, and not use tools
+or execute commands. This is the existing CLI sandbox plus instructions, not a
+new OS-level container or independent enforcement that all model tools are
+unavailable. Only the final structured response is parsed; intermediate provider
+events and raw diagnostics are not stored.
+
+**Scope:** this reviews the actual **saved diff preview**, not the full current
+repository or a later edited worktree. The builder preview remains bounded at
+32 KiB. Truncated/omitted content, tracked binary notices, and empty diffs are
+flagged as incomplete. A model `no_findings` response is converted to
+`inconclusive` for incomplete evidence. Missing/nonpassing validation is recorded
+as a limitation; the reviewer never claims to have rerun checks. Full-source
+review and automatic builder revisions are outside this milestone.
+
+Review results are stored in the execution's nullable `review` field:
+
+- `sourceTaskId` and `sourceExecutionId`: prerequisite builder provenance, filled
+  by the worker and checked against the server's saved records.
+- `scope: "saved_diff"` and `incomplete`: review scope and evidence completeness.
+- `verdict`: `changes_requested`, `no_findings`, or `inconclusive`.
+- `summary`, up to eight `findings` (`severity`, `file`, `line`, `description`), and
+  up to eight `limitations`. Locations are model-reported, not clickable paths or
+  verified filesystem references.
+
+A successful review execution is **completed even when changes are requested**:
+completion means the review ran, not that the code passed. A downstream dependency
+only checks task completion, not the review verdict. Review findings are advisory,
+not approval to merge or permission to run the Task 15 publishing CLI. The
+operator must inspect them and explicitly approve any GitHub handoff.
+
+No prerequisite, a manually completed builder with no execution, a missing code
+snapshot, or using the builder's agent identity causes a failed review without
+invoking the model. A failed builder stays blocked through Task 16A. Malformed,
+contradictory, or oversized model JSON fails without saving it as an accepted
+review; create a new review task to retry. Model output is limited to 12 KiB,
+stored review JSON to 16 KiB, and assembled evidence to 384 KiB. API finish requests
+accept `review` only for completed executions, with matching prerequisite
+provenance and a different builder agent. Review results cannot include new code
+changes or claim independently run validation. Local APIs and agent IDs remain
+unauthenticated, as before; provenance checks are not proof of who ran a model.
+
+Lost finish responses reconcile the structured review as well as output, without
+repeating a model call. The existing single-execution claim, cancellation, timeout,
+and failure handling apply. Structured reviews survive server restarts in SQLite
+schema v6; old executions read `review: null`. Stop and back up a persistent
+database before upgrading, then restart server and workers together. Older server
+versions reject v6 databases. Existing demo data is not migrated by tests.
+
+Tests cover two distinct builder/reviewer CLI subprocesses with captured real Git
+edits, unchanged checkouts, source validation, incomplete evidence, API rejection,
+recovery, migration, and safe browser rendering. These subprocesses are controlled
+fixtures; the live two-agent Codex demonstration is Task 16C.
+
 ## Browser dashboard
 
 Open http://127.0.0.1:3000/ after starting the server. The dashboard shows registered
@@ -593,7 +676,7 @@ curl http://127.0.0.1:3000/executions/<execution-id>
 These GET routes also accept HEAD. The list returns `{"executions":[]}` for a task
 without an execution; missing tasks/executions return 404. Each execution includes
 `id`, `taskId`, `agentId`, `provider`, `status`, `output`, `error`, `startedAt`,
-`finishedAt`, `validation`, and `changes`. Output/error and finish time are null while running. Only output is
+`finishedAt`, `validation`, `changes`, and `review`. Output/error and finish time are null while running. Only output is
 set for success; only error is set for failure. Clients cannot supply timestamps,
 IDs, or change the provider after creation.
 
@@ -608,7 +691,7 @@ result text, validation reports, and diff previews. Other
 JSON endpoints, including execution creation, retain the 8 KiB limit. Store final
 answers and concise error messages, not credentials or private model reasoning.
 
-SQLite schema version 5 retains change snapshots, adds task dependencies, and migrates v1/v2/v3/v4 databases
+SQLite schema version 6 retains dependencies and snapshots, adds structured reviews, and migrates v1/v2/v3/v4/v5 databases
 without deleting existing records. Back up a stopped database before upgrading;
 older application versions reject the new schema. This milestone allows **one
 execution per task**; create a new task to retry. Running executions remain
@@ -632,6 +715,8 @@ src/coding-runner.ts Isolated Codex editing and durable local coding results
 src/changes.ts       Bounded Git diff capture and change snapshot validation
 src/handoff.ts       Reviewed snapshots, explicit approval, commit/push/PR recovery
 src/handoff-cli.ts   Operator-only GitHub handoff commands
+src/review-runner.ts Read-only saved-diff reviewer and builder evidence handoff
+src/reviews.ts       Structured findings validation and review provenance types
 src/validation.ts    Check configuration, report types, and API validation
 src/validation-runner.ts Bounded sequential command execution and outcomes
 src/workspaces.ts    Durable per-task Git branch/worktree preparation
@@ -861,8 +946,7 @@ selected prerequisite across polling and failed submissions.
 
 **This step schedules work; it does not yet implement code review.** Completion
 is the prerequisite task's terminal status, including manually completed tasks;
-it does not independently guarantee passing tests or a code snapshot. Task 16B
-will add a review worker that reads the builder's actual changes and results.
+it does not independently guarantee passing tests or a code snapshot. The Task 16B review worker below reads the builder's saved changes and results.
 Existing generic workers do not automatically receive prerequisite output or
 reuse its worktree. Agent IDs remain assignment labels, not authentication.
 

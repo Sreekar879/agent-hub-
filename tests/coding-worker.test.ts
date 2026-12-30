@@ -261,3 +261,31 @@ test('lost report responses reconcile validation without running commands twice'
   assert.deepEqual((await h.execution()).validation, h.record().validation);
   assert.equal(readFileSync(join(h.record().workspace.path, 'checks.txt'), 'utf8'), 'run\n');
 });
+
+test('builder and separate review subprocess exchange real captured edits without changing either checkout', async (t) => {
+  const h = await harness(t);
+  const reviewerCli = join(h.root, 'fake-reviewer.mjs');
+  writeFileSync(reviewerCli, `#!/usr/bin/env node
+if (process.argv.includes('--help')) console.log('--ignore-user-config --ephemeral --sandbox --config --json');
+else {
+  let input=''; for await (const chunk of process.stdin) input+=chunk;
+  const args=process.argv;
+  if (args[args.indexOf('--sandbox')+1]!=='read-only' || !input.includes('+updated') || !input.includes('+new file')) process.exit(4);
+  console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({verdict:'no_findings',summary:'The saved text changes match the assignment.',findings:[],limitations:['No checks configured for this fixture.']})}}));
+  console.log(JSON.stringify({type:'turn.completed'}));
+}
+`, { mode: 0o755 });
+  const reviewConfig = workerConfig({ HUB_URL: h.config.baseUrl, WORKER_MODE: 'review', CODEX_BIN: reviewerCli }, ['--once']);
+  const reviewer = await h.client.register(reviewConfig.name);
+  const reviewTask = (await h.client.request<{ task: Task }>('/tasks', 'POST', { title: 'Review the text edits', agentId: reviewer.id, dependsOnTaskId: h.task.id })).task;
+  assert.equal((await runWorker(reviewConfig, new AbortController().signal, { log: silent })).processed, 0);
+  assert.equal((await runWorker(h.config, new AbortController().signal, { log: silent })).processed, 1);
+  const workspace = h.record().workspace.path;
+  const before = [git(h.repo, 'status', '--porcelain'), git(workspace, 'diff'), git(workspace, 'status', '--porcelain'), readFileSync(join(workspace, 'new.txt'), 'utf8')];
+  assert.equal((await runWorker(reviewConfig, new AbortController().signal, { log: silent })).processed, 1);
+  const { executions } = await h.client.request<{ executions: Execution[] }>(`/tasks/${reviewTask.id}/executions`);
+  assert.equal(executions[0]!.review?.sourceExecutionId, (await h.execution()).id);
+  assert.equal(executions[0]!.review?.verdict, 'no_findings');
+  assert.deepEqual([git(h.repo, 'status', '--porcelain'), git(workspace, 'diff'), git(workspace, 'status', '--porcelain'), readFileSync(join(workspace, 'new.txt'), 'utf8')], before);
+  assert.equal(readFileSync(join(h.repo, 'example.txt'), 'utf8'), 'original\n');
+});

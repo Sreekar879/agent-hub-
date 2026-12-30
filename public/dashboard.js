@@ -157,6 +157,33 @@ function renderReview(executions) {
     if (execution.output) article.append(block('Result', execution.output));
     if (execution.error) article.append(block('Failure', execution.error));
     if (execution.status === 'running') article.append(element('p', 'review-note', 'The worker has not reported a final result. Results refresh while this dialog is open.'));
+    if (execution.review) {
+      const review = execution.review;
+      const section = element('section', 'review-section');
+      section.append(element('h3', '', `Code review: ${review.verdict.replaceAll('_', ' ')}`),
+        element('p', 'review-note', review.summary),
+        element('p', 'review-note', 'Advisory review of the saved diff only. Completion is not approval to merge; the reviewer did not rerun checks.'),
+        element('p', 'review-meta', `Builder task: ${review.sourceTaskId} · Execution: ${review.sourceExecutionId}`));
+      if (review.incomplete) section.append(element('p', 'review-warning', 'Incomplete evidence: this review cannot establish that all changes were reviewed.'));
+      const source = snapshot.tasks.find((item) => item.id === review.sourceTaskId);
+      if (source) {
+        const button = element('button', 'text-button', 'View builder results'); button.type = 'button';
+        button.addEventListener('click', () => openReview(source)); section.append(button);
+      }
+      for (const finding of review.findings) {
+        const item = element('section', 'check-result');
+        item.append(element('h3', '', `${finding.severity.toUpperCase()} · ${finding.file}${finding.line === null ? '' : `:${finding.line}`}`),
+          element('p', 'review-note', finding.description));
+        section.append(item);
+      }
+      if (!review.findings.length) section.append(element('p', 'review-note', 'No specific findings recorded. This does not certify correctness.'));
+      if (review.limitations.length) {
+        section.append(element('h3', '', 'Review limitations'));
+        const list = element('ul', 'review-note');
+        list.append(...review.limitations.map((text) => element('li', '', text))); section.append(list);
+      }
+      article.append(section); return article;
+    }
     const validation = element('section', 'review-section');
     validation.append(element('h3', '', 'Validation'));
     const report = execution.validation;
