@@ -26,7 +26,7 @@ export class Storage {
     try {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
       const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new Error('Unsupported database schema version');
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6) throw new Error('Unsupported database schema version');
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       if (version === 0) {
         this.db.exec(`
@@ -79,17 +79,23 @@ export class Storage {
           COMMIT;
         `);
       }
-      if (version !== 4 && version !== 5) {
+      if (version === 0 || version === 1 || version === 2 || version === 3) {
         this.db.exec(`BEGIN IMMEDIATE;
           ALTER TABLE executions ADD COLUMN changes TEXT;
           PRAGMA user_version = 4;
           COMMIT;`);
       }
-      if (version !== 5) {
+      if (version !== 5 && version !== 6) {
         this.db.exec(`BEGIN IMMEDIATE;
           ALTER TABLE tasks ADD COLUMN dependsOnTaskId TEXT REFERENCES tasks(id)
             CHECK(dependsOnTaskId IS NULL OR dependsOnTaskId != id);
           PRAGMA user_version = 5;
+          COMMIT;`);
+      }
+      if (version !== 6) {
+        this.db.exec(`BEGIN IMMEDIATE;
+          ALTER TABLE executions ADD COLUMN review TEXT;
+          PRAGMA user_version = 6;
           COMMIT;`);
       }
     } catch (error) {
@@ -153,7 +159,8 @@ export class Storage {
 
   private decodeExecution(row: Record<string, unknown>): Execution {
     return { ...row, validation: row.validation === null ? null : JSON.parse(row.validation as string),
-      changes: row.changes === null ? null : JSON.parse(row.changes as string) } as Execution;
+      changes: row.changes === null ? null : JSON.parse(row.changes as string),
+      review: row.review === null ? null : JSON.parse(row.review as string) } as Execution;
   }
 
   private transaction(action: () => boolean): boolean {
@@ -186,11 +193,12 @@ export class Storage {
 
   finishExecution(execution: Execution): boolean {
     return this.transaction(() => {
-      const changed = this.db.prepare(`UPDATE executions SET status = ?, output = ?, error = ?, finishedAt = ?, validation = ?, changes = ?
+      const changed = this.db.prepare(`UPDATE executions SET status = ?, output = ?, error = ?, finishedAt = ?, validation = ?, changes = ?, review = ?
         WHERE id = ? AND taskId = ? AND agentId = ? AND status = 'running'`)
         .run(execution.status, execution.output, execution.error, execution.finishedAt,
           execution.validation === null ? null : JSON.stringify(execution.validation),
           execution.changes === null ? null : JSON.stringify(execution.changes),
+          execution.review === null ? null : JSON.stringify(execution.review),
           execution.id, execution.taskId, execution.agentId).changes;
       if (changed !== 1) return false;
       return this.db.prepare(`UPDATE tasks SET status = ?, updatedAt = ?

@@ -120,7 +120,7 @@ test('schema v4 migration preserves legacy data and reopening v5 is idempotent',
   const saved = h.runs.finish(run.id, { status: 'completed', output: 'Done', changes, validation: { status: 'not_run', checks: [] } });
   const message = { type: 'message', id: randomUUID(), from: h.builder.id, to: h.reviewer.id, content: 'Ready', createdAt: new Date().toISOString() };
   h.storage.addMessage(message); h.storage.close();
-  const db = new DatabaseSync(path); db.exec('ALTER TABLE tasks DROP COLUMN dependsOnTaskId; PRAGMA user_version = 4;'); db.close();
+  const db = new DatabaseSync(path); db.exec('ALTER TABLE executions DROP COLUMN review; ALTER TABLE tasks DROP COLUMN dependsOnTaskId; PRAGMA user_version = 4;'); db.close();
   for (let index = 0; index < 2; index++) {
     const storage = new Storage(path);
     try {
@@ -131,7 +131,7 @@ test('schema v4 migration preserves legacy data and reopening v5 is idempotent',
       assert.deepEqual(storage.messages(10).map((item) => ({ ...item })), [message]);
     } finally { storage.close(); }
   }
-  const verify = new DatabaseSync(path); assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 5); verify.close();
+  const verify = new DatabaseSync(path); assert.equal(verify.prepare('PRAGMA user_version').get()?.user_version, 6); verify.close();
 });
 
 test('HTTP exposes dependencies and enforces them on PATCH and competing execution claims', async (t) => {

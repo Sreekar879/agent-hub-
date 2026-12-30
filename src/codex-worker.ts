@@ -6,6 +6,7 @@ import { invocation, parseAnswer, runProcess } from './agent-check.js';
 import type { Agent } from './agents.js';
 import type { Execution, ExecutionResult } from './executions.js';
 import type { Task } from './tasks.js';
+import { reviewRunner } from './review-runner.js';
 import { codingRunner } from './coding-runner.js';
 import { parseChecks, type CheckCommand } from './validation.js';
 
@@ -16,7 +17,7 @@ export interface WorkerConfig {
   executable: string;
   pollMs: number;
   once: boolean;
-  mode: 'read-only' | 'code';
+  mode: 'read-only' | 'code' | 'review';
   baseBranch: string;
   checks: CheckCommand[];
 }
@@ -28,12 +29,12 @@ export function workerConfig(env: NodeJS.ProcessEnv, args: string[]): WorkerConf
     throw new Error('HUB_URL must be a local HTTP origin, such as http://127.0.0.1:3000');
   }
   const mode = env.WORKER_MODE ?? 'read-only';
-  if (mode !== 'read-only' && mode !== 'code') throw new Error('WORKER_MODE must be read-only or code');
+  if (mode !== 'read-only' && mode !== 'code' && mode !== 'review') throw new Error('WORKER_MODE must be read-only, code or review');
   const checks = parseChecks(env.WORKER_CHECKS);
   if (mode !== 'code' && checks.length) throw new Error('WORKER_CHECKS requires WORKER_MODE=code');
   const baseBranch = env.WORKER_BASE ?? 'main';
   if (!baseBranch || baseBranch.startsWith('-')) throw new Error('WORKER_BASE must be a local branch');
-  const name = env.WORKER_NAME ?? (mode === 'code' ? 'codex-coder' : 'codex-worker');
+  const name = env.WORKER_NAME ?? (mode === 'code' ? 'codex-coder' : mode === 'review' ? 'codex-reviewer' : 'codex-worker');
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) throw new Error('WORKER_NAME must be a valid agent name');
   const rawPoll = env.WORKER_POLL_MS ?? '2000';
   if (!/^\d+$/.test(rawPoll) || Number(rawPoll) < 100 || Number(rawPoll) > 60000) throw new Error('WORKER_POLL_MS must be 100–60000');
@@ -122,7 +123,8 @@ export class WorkerClient {
           if (execution.status === result.status &&
               (result.status === 'completed' ? execution.output === result.output : execution.error === result.error) &&
               JSON.stringify(execution.validation) === JSON.stringify(result.validation ?? null) &&
-              JSON.stringify(execution.changes) === JSON.stringify(result.changes ?? null)) return;
+              JSON.stringify(execution.changes) === JSON.stringify(result.changes ?? null) &&
+              JSON.stringify(execution.review) === JSON.stringify(result.review ?? null)) return;
           if (execution.status !== 'running') throw new Error('Conflicting terminal result');
         } catch { /* Retry only the report, never the model invocation. */ }
         if (attempt < 2) await delay(250);
@@ -136,15 +138,15 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
   runner?: Runner; client?: WorkerClient; log?: (message: string) => void;
 } = {}): Promise<{ processed: number; failed: number }> {
   const log = options.log ?? console.log;
-  const runner = options.runner ?? (config.mode === 'code' ? codingRunner(config) : codexRunner(config));
   const client = options.client ?? new WorkerClient(config.baseUrl);
+  const runner = options.runner ?? (config.mode === 'code' ? codingRunner(config) : config.mode === 'review' ? reviewRunner(config, client) : codexRunner(config));
   let processed = 0;
   let failed = 0;
   try {
     await runner.prepare(signal);
     if (signal.aborted) return { processed, failed };
     const agent = await client.register(config.name);
-    log(`Worker ${agent.name} registered: ${agent.id}. Assign ${config.mode === 'code' ? 'coding tasks' : 'read-only questions'} to this agent.`);
+    log(`Worker ${agent.name} registered: ${agent.id}. Assign ${config.mode === 'code' ? 'coding tasks' : config.mode === 'review' ? 'review tasks with a builder prerequisite' : 'read-only questions'} to this agent.`);
     do {
       if (signal.aborted) break;
       const { tasks } = await client.request<{ tasks: Task[] }>('/tasks');
@@ -170,7 +172,7 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
             }
           } catch {
             // Never persist raw CLI diagnostics or intermediate model events.
-            result = { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : config.mode === 'code' ? 'Coding execution failed; inspect the task workspace and local run record before retrying. Partial edits are retained.' : 'Codex execution failed; check CLI login, account access, timeout, and configuration' };
+            result = { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : config.mode === 'code' ? 'Coding execution failed; inspect the task workspace and local run record before retrying. Partial edits are retained.' : config.mode === 'review' ? 'Review execution failed; check prerequisite evidence, CLI login, timeout, and configuration. No accepted review was saved.' : 'Codex execution failed; check CLI login, account access, timeout, and configuration' };
           }
           await client.finish(execution.id, result);
           processed++;
