@@ -17,6 +17,12 @@ function renderTasks() {
     const row = element('article', 'task-row');
     const copy = element('div', 'task-copy');
     copy.append(element('h3', '', task.title), element('p', '', `${name(task.agentId)} · ${date(task.createdAt)}`));
+    if (task.dependsOnTaskId) {
+      const parent = snapshot.tasks.find((item) => item.id === task.dependsOnTaskId);
+      const state = task.dependencyStatus === 'completed' ? 'Prerequisite completed'
+        : task.dependencyStatus === 'failed' ? 'Blocked: prerequisite failed' : 'Waiting for prerequisite';
+      copy.append(element('p', 'task-dependency', `${state}: ${parent?.title ?? task.dependsOnTaskId}`));
+    }
     const review = element('button', 'text-button review-button', 'View results');
     review.type = 'button';
     review.dataset.taskId = task.id;
@@ -61,6 +67,13 @@ function render() {
       return option;
     }));
     if (snapshot.agents.some((agent) => agent.id === selected)) $('task-agent').value = selected;
+    const prerequisite = $('task-dependency').value;
+    const none = element('option', '', 'None — ready immediately'); none.value = '';
+    $('task-dependency').replaceChildren(none, ...snapshot.tasks.map((task) => {
+      const option = element('option', '', `${task.title} · ${task.status} · ${task.id.slice(0, 8)}`);
+      option.value = task.id; return option;
+    }));
+    if (snapshot.tasks.some((task) => task.id === prerequisite)) $('task-dependency').value = prerequisite;
   }
 }
 async function api(path, options) {
@@ -100,11 +113,11 @@ $('task-form').addEventListener('submit', async (event) => {
   const title = $('task-title').value.trim();
   if (!title) { $('form-error').textContent = 'Enter a task title.'; $('form-error').hidden = false; return; }
   submitting = true;
-  for (const id of ['submit-task', 'cancel-task', 'close-dialog', 'task-title', 'task-agent']) $(id).disabled = true;
+  for (const id of ['submit-task', 'cancel-task', 'close-dialog', 'task-title', 'task-agent', 'task-dependency']) $(id).disabled = true;
   $('submit-task').textContent = 'Creating…';
   $('form-error').hidden = true;
   try {
-    await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, agentId: $('task-agent').value }) });
+    await api('/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, agentId: $('task-agent').value, dependsOnTaskId: $('task-dependency').value || null }) });
     $('task-dialog').close();
     $('task-form').reset();
     $('notice').textContent = 'Task created.';
@@ -116,7 +129,7 @@ $('task-form').addEventListener('submit', async (event) => {
     $('form-error').hidden = false;
   } finally {
     submitting = false;
-    for (const id of ['submit-task', 'cancel-task', 'close-dialog', 'task-title', 'task-agent']) $(id).disabled = false;
+    for (const id of ['submit-task', 'cancel-task', 'close-dialog', 'task-title', 'task-agent', 'task-dependency']) $(id).disabled = false;
     $('submit-task').textContent = 'Create task';
   }
 });

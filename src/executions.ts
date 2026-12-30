@@ -49,6 +49,9 @@ export class ExecutionRegistry {
     const task = this.storage.task(taskId);
     if (!task) throw new RequestError(404, 'Task not found');
     if (task.status !== 'pending' || task.agentId !== body.agentId) throw new RequestError(409, 'Execution requires a pending task assigned to this agent');
+    if (task.dependsOnTaskId && task.dependencyStatus !== 'completed') {
+      throw new RequestError(409, 'Prerequisite task must complete before this task can start');
+    }
     const execution: Execution = {
       id: randomUUID(), taskId, agentId: task.agentId, provider: body.provider as Execution['provider'],
       status: 'running', output: null, error: null, startedAt: new Date().toISOString(), finishedAt: null, validation: null, changes: null,

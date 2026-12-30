@@ -246,3 +246,31 @@ else { process.stdin.resume(); setInterval(()=>{},1000); }
   assert.equal(code, 1);
   assert.equal((await h.execution(task.id)).error, 'Worker stopped before completion');
 });
+
+test('workers skip blocked tasks without starving ready work, then pick up released dependencies', async (t) => {
+  const h = await harness(t);
+  const builder = await h.client.register('builder');
+  const parent = await h.task(builder.id);
+  const child = (await h.client.request<{ task: Task }>('/tasks', 'POST', { title: 'Review after build', agentId: h.agent.id, dependsOnTaskId: parent.id })).task;
+  const ready = await h.task();
+  const calls: string[] = [];
+  const runner = fake(async (_title, _signal, task) => { calls.push(task.id); return 'Done'; });
+  await runWorker(h.config, new AbortController().signal, { runner, log: silent });
+  assert.deepEqual(calls, [ready.id]);
+  assert.equal((await h.client.request<{ executions: Execution[] }>(`/tasks/${child.id}/executions`)).executions.length, 0);
+  const parentRun = await h.client.claim(parent, builder.id); assert.ok(parentRun);
+  assert.equal((await runWorker(h.config, new AbortController().signal, { runner, log: silent })).processed, 0);
+  await h.client.finish(parentRun.id, { status: 'completed', output: 'Built' });
+  assert.equal((await runWorker(h.config, new AbortController().signal, { runner, log: silent })).processed, 1);
+  assert.deepEqual(calls, [ready.id, child.id]);
+});
+
+test('failed prerequisite never invokes the dependent worker', async (t) => {
+  const h = await harness(t); const builder = await h.client.register('builder'); const parent = await h.task(builder.id);
+  await h.client.request('/tasks', 'POST', { title: 'Review', agentId: h.agent.id, dependsOnTaskId: parent.id });
+  const parentRun = await h.client.claim(parent, builder.id); assert.ok(parentRun);
+  await h.client.finish(parentRun.id, { status: 'failed', error: 'Build failed' });
+  let calls = 0;
+  const result = await runWorker(h.config, new AbortController().signal, { runner: fake(async () => { calls++; return 'Unexpected'; }), log: silent });
+  assert.equal(calls, 0); assert.equal(result.processed, 0);
+});

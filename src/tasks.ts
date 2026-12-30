@@ -8,6 +8,8 @@ export interface Task {
   title: string;
   agentId: string;
   status: TaskStatus;
+  dependsOnTaskId: string | null;
+  dependencyStatus: TaskStatus | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -33,16 +35,24 @@ export class TaskRegistry {
 
   create(input: unknown): Task {
     const body = object(input);
-    if (Object.keys(body).some((key) => !['title', 'agentId'].includes(key))) {
-      throw new RequestError(400, 'Only title and agentId are supported');
+    if (Object.keys(body).some((key) => !['title', 'agentId', 'dependsOnTaskId'].includes(key))) {
+      throw new RequestError(400, 'Only title, agentId and dependsOnTaskId are supported');
     }
     if (typeof body.title !== 'string' || !body.title.trim() || body.title.trim().length > 200) {
       throw new RequestError(400, 'title must contain 1–200 characters');
     }
     const agentId = this.requireAgent(body.agentId);
+    const dependency = body.dependsOnTaskId ?? null;
+    if (dependency !== null &&
+        (typeof dependency !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(dependency))) {
+      throw new RequestError(400, 'dependsOnTaskId must be a task ID or null');
+    }
+    const parent = dependency == null ? null : this.agents.storage.task(dependency);
+    if (dependency != null && !parent) throw new RequestError(404, 'Prerequisite task not found');
     const timestamp = new Date().toISOString();
     const task: Task = {
       id: randomUUID(), title: body.title.trim(), agentId, status: 'pending',
+      dependsOnTaskId: parent?.id ?? null, dependencyStatus: parent?.status ?? null,
       createdAt: timestamp, updatedAt: timestamp,
     };
     this.agents.storage.addTask(task);
@@ -79,6 +89,9 @@ export class TaskRegistry {
       const allowed = (task.status === 'pending' && status === 'running') ||
         (task.status === 'running' && (status === 'completed' || status === 'failed'));
       if (!allowed) throw new RequestError(409, `Cannot transition from ${task.status} to ${status}`);
+      if (status === 'running' && task.dependsOnTaskId && task.dependencyStatus !== 'completed') {
+        throw new RequestError(409, 'Prerequisite task must complete before this task can start');
+      }
       task.status = status;
     }
     task.updatedAt = new Date().toISOString();

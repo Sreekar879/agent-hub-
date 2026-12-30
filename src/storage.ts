@@ -26,7 +26,7 @@ export class Storage {
     try {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
       const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4) throw new Error('Unsupported database schema version');
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5) throw new Error('Unsupported database schema version');
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       if (version === 0) {
         this.db.exec(`
@@ -71,7 +71,7 @@ export class Storage {
           COMMIT;
         `);
       }
-      if (version !== 3 && version !== 4) {
+      if (version === 0 || version === 1 || version === 2) {
         this.db.exec(`
           BEGIN IMMEDIATE;
           ALTER TABLE executions ADD COLUMN validation TEXT;
@@ -79,10 +79,17 @@ export class Storage {
           COMMIT;
         `);
       }
-      if (version !== 4) {
+      if (version !== 4 && version !== 5) {
         this.db.exec(`BEGIN IMMEDIATE;
           ALTER TABLE executions ADD COLUMN changes TEXT;
           PRAGMA user_version = 4;
+          COMMIT;`);
+      }
+      if (version !== 5) {
+        this.db.exec(`BEGIN IMMEDIATE;
+          ALTER TABLE tasks ADD COLUMN dependsOnTaskId TEXT REFERENCES tasks(id)
+            CHECK(dependsOnTaskId IS NULL OR dependsOnTaskId != id);
+          PRAGMA user_version = 5;
           COMMIT;`);
       }
     } catch (error) {
@@ -109,24 +116,28 @@ export class Storage {
   }
 
   addTask(task: Task): void {
-    this.db.prepare('INSERT INTO tasks VALUES (?, ?, ?, ?, ?, ?)')
-      .run(task.id, task.title, task.agentId, task.status, task.createdAt, task.updatedAt);
+    this.db.prepare('INSERT INTO tasks (id, title, agentId, status, createdAt, updatedAt, dependsOnTaskId) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(task.id, task.title, task.agentId, task.status, task.createdAt, task.updatedAt, task.dependsOnTaskId);
   }
 
   tasks(): Task[] {
-    return this.db.prepare('SELECT * FROM tasks ORDER BY rowid').all() as unknown as Task[];
+    return this.db.prepare(`SELECT t.*, p.status AS dependencyStatus FROM tasks t
+      LEFT JOIN tasks p ON p.id = t.dependsOnTaskId ORDER BY t.rowid`).all() as unknown as Task[];
   }
 
   task(id: string): Task | undefined {
-    return this.db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as unknown as Task | undefined;
+    return this.db.prepare(`SELECT t.*, p.status AS dependencyStatus FROM tasks t
+      LEFT JOIN tasks p ON p.id = t.dependsOnTaskId WHERE t.id = ?`).get(id) as unknown as Task | undefined;
   }
 
   updateTask(task: Task, previous: Task): boolean {
     // Compare the state used during validation, including reassignment, in one write.
     return this.db.prepare(`UPDATE tasks SET agentId = ?, status = ?, updatedAt = ?
       WHERE id = ? AND status = ? AND agentId = ?
+      AND (? != 'running' OR dependsOnTaskId IS NULL OR
+        EXISTS (SELECT 1 FROM tasks parent WHERE parent.id = tasks.dependsOnTaskId AND parent.status = 'completed'))
       AND NOT EXISTS (SELECT 1 FROM executions WHERE taskId = tasks.id AND status = 'running')`).run(
-      task.agentId, task.status, task.updatedAt, task.id, previous.status, previous.agentId,
+      task.agentId, task.status, task.updatedAt, task.id, previous.status, previous.agentId, task.status,
     ).changes === 1;
   }
 
@@ -161,6 +172,8 @@ export class Storage {
     return this.transaction(() => {
       const changed = this.db.prepare(`UPDATE tasks SET status = 'running', updatedAt = ?
         WHERE id = ? AND agentId = ? AND status = 'pending'
+        AND (dependsOnTaskId IS NULL OR EXISTS
+          (SELECT 1 FROM tasks parent WHERE parent.id = tasks.dependsOnTaskId AND parent.status = 'completed'))
         AND NOT EXISTS (SELECT 1 FROM executions WHERE taskId = tasks.id)`)
         .run(execution.startedAt, execution.taskId, execution.agentId).changes;
       if (changed !== 1) return false;
