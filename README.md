@@ -380,8 +380,95 @@ The layout supports mobile screens and scrollable code previews.
 
 SQLite schema version 4 adds change snapshots while preserving earlier records
 and validation reports. Restart the hub with the updated code before starting an
-updated worker. No commit, push, or merge controls are included; Task 15 adds the
-user-approved handoff workflow.
+updated worker. Publishing remains a separate operator action through the Task 15 CLI below;
+the dashboard and workers cannot publish or merge changes.
+
+## Operator-approved GitHub handoff (Task 15)
+
+The operator CLI connects reviewed coding results to a GitHub pull request.
+It never runs automatically from a worker or an HTTP request. Use it on a
+completed coding task with passing configured checks, while no agent or other
+process is editing that task's worktree.
+
+Create a review (replace the example values):
+
+```bash
+npm run handoff -- review --repo /path/to/repository --task TASK_UUID \
+  --github OWNER/REPOSITORY --title "Fix calculator addition"
+```
+
+Use `--base BRANCH` on both commands if the workspace was created from a branch
+other than `main`. Review requires an existing completed local coding-run record;
+failed runs and runs without configured passing checks require a new validated
+task before handoff. It reruns the operator's saved validation commands in the
+worktree and refuses approval if checks fail or change tracked/nonignored files.
+As with worker validation, these commands run with host permissions and inherit
+the operator's environment. Trust the repository and check configuration.
+
+The command prints the exact GitHub destination, title, base, branch, tree ID,
+validation report, review JSON path, full patch path, and a unique approval ID.
+Read the JSON and **full patch**, including new, deleted, binary and executable
+files. Unlike the dashboard's bounded preview, this patch represents the entire
+Git tree; reviews exceeding the 16 MiB command output cap fail instead of silently
+truncating. Git-ignored files are excluded. Embedded repositories/submodules are
+rejected for manual handling. The private temporary index leaves the real index
+and primary checkout untouched. Git filters configured by a trusted repository
+still run when creating snapshots.
+
+After reviewing, explicitly publish that approval:
+
+```bash
+npm run handoff -- publish --repo /path/to/repository --task TASK_UUID \
+  --approve APPROVAL_UUID
+```
+
+Publishing requires an operator `GH_TOKEN` (or `GITHUB_TOKEN`) for GitHub's REST
+API, with repository contents access and pull-request write permission, and
+working Git HTTPS push authentication for the selected repository. Configure
+credentials privately in your terminal/credential manager, never in task text,
+source files, or chat. The ChatGPT GitHub connection is separate from these local
+application credentials. Keep publishing credentials out of worker environments.
+Git author name/email must also be configured. This milestone supports github.com
+repositories with the task branch and base in the same repository, not forks or
+GitHub Enterprise. The destination is explicitly selected during review.
+
+Publication rechecks worktree identity, branch, index, and the complete tree.
+Changed files require a new review. It creates one unsigned commit from the
+approved tree with the pinned base as parent, updates only the task branch/index,
+pushes only that branch, and opens a PR against the recorded base. Commit/push
+hooks are disabled so they cannot add unreviewed content. The primary checkout,
+base branch, and working files are preserved. Review and merge the PR separately;
+there is no merge operation or automatic model rerun.
+
+A create-only Git push lease rejects concurrent remote branch creation, even
+when a regular push could fast-forward it. An existing branch is reused only if
+its tip matches this approval's durable commit. The implementation uses Git's
+[explicit empty expected-value lease](https://git-scm.com/docs/git-push) and
+[GitHub's pull-request REST endpoints](https://docs.github.com/en/rest/pulls/pulls).
+
+**Recovery:** rerun the same publish command after a network/authentication error.
+The durable `.git/agent-hub-workspaces/TASK_UUID.handoff-APPROVAL_UUID.json` record
+retains the approved commit before moving the branch. Retries reuse it, reconcile
+an already-pushed branch, and look up an existing matching PR (including closed
+PRs) before creating one. A lost PR response can therefore be recovered without
+creating another PR. An interrupted ref/index update can also be resumed if the
+index still exactly matches the pinned base and files match the approved tree.
+An unrelated staged edit, branch change, remote collision, or changed worktree
+stops publication for manual inspection; it never resets those changes.
+
+A per-task handoff lock prevents concurrent review/publication by this CLI. A hard
+crash may leave the lock or a `.tmp` checkpoint: inspect the JSON, Git state and
+running processes before removing an abandoned artifact and retrying. Worktrees,
+commits, reviews, and patches remain available for inspection. These local files
+and approval IDs assume a trusted local operator; they are not an authentication
+boundary against other processes running as the same OS user. Stop editing during
+handoff: the committed tree is immutable, but arbitrary external file writers
+cannot be locked by this CLI.
+
+Automated tests use real local Git worktrees and bare remotes plus a controlled
+GitHub API fixture. They cover explicit approval, stale snapshots, revalidation,
+primary-checkout preservation, collision rejection, and retry/recovery. A live
+GitHub handoff requires the operator credentials described above.
 
 ## Browser dashboard
 
@@ -542,6 +629,8 @@ src/codex-worker.ts Polling, Codex invocation, and result reporting
 src/worker-cli.ts    Worker startup and shutdown
 src/coding-runner.ts Isolated Codex editing and durable local coding results
 src/changes.ts       Bounded Git diff capture and change snapshot validation
+src/handoff.ts       Reviewed snapshots, explicit approval, commit/push/PR recovery
+src/handoff-cli.ts   Operator-only GitHub handoff commands
 src/validation.ts    Check configuration, report types, and API validation
 src/validation-runner.ts Bounded sequential command execution and outcomes
 src/workspaces.ts    Durable per-task Git branch/worktree preparation
