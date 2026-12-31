@@ -89,6 +89,13 @@ If preparation is interrupted, inspect its `revision.json` and any retained chil
 worktree before recovery; do not blindly delete the guard or restart model calls.
 A failed revision retains partial edits and leaves its reviewer pending.
 
+## Real repository walkthrough (Task 18C)
+
+See the [TextQuest walkthrough](docs/textquest-demo.md) for a real inventory bug,
+baseline failures, builder/reviewer execution, and an explicit revision from saved
+findings. It documents the measured outcome and limits separately from the
+controlled test fixtures used in CI.
+
 ## Run the complete demo
 
 Requires Node.js 22.13+ and npm. From the project directory:

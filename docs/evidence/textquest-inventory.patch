@@ -1,0 +1,179 @@
+diff --git a/ReactFrontend/ChooseYourOwnAdventure/src/components/content/InventoryBox.jsx b/ReactFrontend/ChooseYourOwnAdventure/src/components/content/InventoryBox.jsx
+index 1ac5a78..b004182 100644
+--- a/ReactFrontend/ChooseYourOwnAdventure/src/components/content/InventoryBox.jsx
++++ b/ReactFrontend/ChooseYourOwnAdventure/src/components/content/InventoryBox.jsx
+@@ -1,5 +1,5 @@
+ import { Card, Col, Row } from "react-bootstrap";
+-import { useState, useEffect, useMemo } from "react";
++import { useState, useEffect } from "react";
+ 
+ import InventoryModal from "./InventoryModal";
+ 
+@@ -27,9 +27,21 @@ export default function InventoryBox(props) {
+     //calls api only on first render
+     async function initializeItemList() {
+         // TODO: REMOVE LOCALHOST:8080
+-        const resp = await fetch("http://localhost:8080/api/items/all");
+-        const data = await resp.json();
+-        setAllInventoryItems(data);
++        try {
++            const resp = await fetch("http://localhost:8080/api/items/all");
++            if (!resp.ok) return;
++            const data = await resp.json();
++            if (Array.isArray(data)) {
++                setAllInventoryItems(data.filter(item =>
++                    item && typeof item === "object" &&
++                    typeof item.label === "string" &&
++                    typeof item.title === "string" &&
++                    (item.description == null || typeof item.description === "string")
++                ));
++            }
++        } catch {
++            // Item details are optional; the inventory itself can still be displayed.
++        }
+     }
+ 
+     // Dictionary of Images
+@@ -114,4 +126,4 @@ export default function InventoryBox(props) {
+             )}
+         </Card>
+     );
+-}
+\ No newline at end of file
++}
+diff --git a/ReactFrontend/ChooseYourOwnAdventure/src/test/InventoryBox.test.jsx b/ReactFrontend/ChooseYourOwnAdventure/src/test/InventoryBox.test.jsx
+index 004674e..9a3a227 100644
+--- a/ReactFrontend/ChooseYourOwnAdventure/src/test/InventoryBox.test.jsx
++++ b/ReactFrontend/ChooseYourOwnAdventure/src/test/InventoryBox.test.jsx
+@@ -1,67 +1,78 @@
+-// InventoryBox.test.jsx
+-import { render, screen, within } from '@testing-library/react';
+-import { describe, test, expect } from 'vitest';
++import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
++import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+ import InventoryBox from '../components/content/InventoryBox';
+ 
+ const theme = {
+-        background: 'linear-gradient(135deg, #1a0933 0%, #2d1b4e 100%)',
+-        containerBorder: '3px solid #d4af37',
+-        cardBg: 'rgba(13, 5, 26, 0.9)',
+-        messageText: '#f0e6d2',
+-        messageBorder: '1px solid #4a3775',
+-        messageBg: 'rgba(74, 55, 117, 0.3)',
+-        buttonBg: '#d4af37',
+-        buttonText: '#1a0933',
+-        buttonHover: '#ffd700',
+-        inputBg: 'rgba(74, 55, 117, 0.5)',
+-        inputText: '#f0e6d2',
+-        inputBorder: '#d4af37',
+-        fontFamily: 'Georgia, serif',
+-        fontSize: '1.1rem',
+-        borderRadius: '12px',
+-    };
++  containerBorder: '3px solid #d4af37', cardBg: '#1a0933',
++  messageText: '#f0e6d2', fontFamily: 'Georgia, serif', borderRadius: '12px',
++};
+ 
+ beforeEach(() => {
+-  // Mock the global fetch function
+-  global.fetch = vi.fn();
++  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+ });
++afterEach(() => vi.unstubAllGlobals());
+ 
+-describe('InventoryBox Component', () => {
+-  
+-  // TEST 1: Most basic test - can the component render at all?
+-  test('renders component without crashing', async () => {
+-
+-    // Render the component
+-    render(<InventoryBox theme={theme} inventory={[]}/>)
+-    
+-    // If we get here without errors, the test passes!
+-    expect(true).toBe(true);
++describe('InventoryBox', () => {
++  test('shows the heading and empty inventory message', () => {
++    render(<InventoryBox theme={theme} inventory={[]} />);
++    expect(screen.getByRole('heading', { name: 'Inventory:' })).toBeInTheDocument();
++    expect(screen.getByText('You have nothing in your inventory...')).toBeInTheDocument();
+   });
+ 
+-  test('shows the "Inventory:" heading', () => {
+-    render(<InventoryBox theme={theme} inventory={[]}/>);
+-
+-    expect(screen.getByText(/Inventory:/i)).toBeInTheDocument();
++  test('lists items and updates when the inventory prop changes', () => {
++    const { rerender } = render(<InventoryBox theme={theme} inventory={['torch']} />);
++    expect(screen.getByText('Torch')).toBeInTheDocument();
++    rerender(<InventoryBox theme={theme} inventory={['torch', 'rock']} />);
++    expect(screen.getByText('Rock')).toBeInTheDocument();
+   });
+ 
+-  test('if empty, shows correct message' , () => {
+-    render(<InventoryBox theme={theme} inventory={[]}/>)
+-
+-    expect(screen.getByText(/You have nothing in your inventory.../i)).toBeInTheDocument
+-  })
+-
+-  test('lists the items it receives via props', () => {
+-    render(<InventoryBox theme={theme} inventory={['torch', 'rock']} />);
+-    expect(screen.getByText('torch')).toBeInTheDocument();
+-    expect(screen.getByText('rock')).toBeInTheDocument();
++  test('opens details for a valid API item', async () => {
++    fetch.mockResolvedValue({ ok: true, json: async () => [
++      { label: 'torch', title: 'A torch', description: 'Lights the way' },
++    ] });
++    render(<InventoryBox theme={theme} inventory={['torch']} />);
++    await waitFor(() => {
++      fireEvent.click(screen.getByText('Torch'));
++      expect(screen.getByText('A torch')).toBeInTheDocument();
++    });
++    expect(screen.getByText('Lights the way')).toBeInTheDocument();
+   });
+ 
+-  test('updates when the inventory prop changes', () => {
+-    const { rerender } = render(<InventoryBox theme={theme} inventory={['torch']} />);
+-    expect(screen.getByText('torch')).toBeInTheDocument();
+-
+-    rerender(<InventoryBox theme={theme} inventory={['torch', 'rock']} />);
+-    expect(screen.getByText('rock')).toBeInTheDocument();
++  test.each([
++    ['a rejected request', null],
++    ['an unsuccessful response', { ok: false }],
++    ['invalid JSON', { ok: true, json: () => Promise.reject(new Error('invalid JSON')) }],
++    ['a non-array payload', { ok: true, json: async () => ({ items: [] }) }],
++  ])('keeps the inventory visible after %s', async (_case, response) => {
++    let resolveRequest;
++    let rejectRequest;
++    fetch.mockReturnValue(new Promise((resolve, reject) => {
++      resolveRequest = resolve;
++      rejectRequest = reject;
++    }));
++    render(<InventoryBox theme={theme} inventory={['torch']} />);
++    await act(async () => {
++      if (response === null) rejectRequest(new Error('offline'));
++      else resolveRequest(response);
++    });
++    expect(screen.getByText('Torch')).toBeInTheDocument();
++    fireEvent.click(screen.getByText('Torch'));
++    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+   });
+ 
+-})
+\ No newline at end of file
++  test('ignores malformed entries while retaining valid item details', async () => {
++    fetch.mockResolvedValue({ ok: true, json: async () => [
++      null, 'invalid', { label: 'rock', title: {} },
++      { label: 'torch', title: 'A torch', description: 'Lights the way' },
++    ] });
++    render(<InventoryBox theme={theme} inventory={['torch', 'rock']} />);
++    await waitFor(() => {
++      fireEvent.click(screen.getByText('Torch'));
++      expect(screen.getByText('A torch')).toBeInTheDocument();
++    });
++    fireEvent.click(screen.getByText('Close'));
++    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
++    fireEvent.click(screen.getByText('Rock'));
++    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
++  });
++});
