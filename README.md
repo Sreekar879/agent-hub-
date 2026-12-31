@@ -50,8 +50,44 @@ To browse saved task executions afterward, start the dashboard with
 The workflow has a durable single-start guard: interrupted or failed runs cannot
 silently replay model calls. Inspect retained work and use the existing explicit
 recovery tools or prepare a new workflow. A new workflow starts from its selected
-base, not the previous worktree's partial edits. Automatic revision loops are a
-later task.
+base, not the previous worktree's partial edits. For a review-driven revision, use the explicit command below.
+
+## Prepare a revision from review findings (Task 18B)
+
+When a workflow finishes with `changes_requested`, prepare its next attempt:
+
+```sh
+npm run workflow -- revise --file data/workflow-<previous>/workflow.json
+# Install trusted dependencies in the NEW printed worktree, then:
+npm run workflow -- run --file data/workflow-<revision>/workflow.json
+```
+
+`revise` makes no model calls. It copies the reviewed edits into a fresh worktree,
+creates new builder/reviewer tasks and a separate database, and saves the original
+review findings and execution ID in the child manifest. The original worktree,
+results, and database remain intact. `revision.json` in the parent points to the
+child; the child manifest and result point back to the parent and source review.
+
+The revision builder receives the original task plus the saved findings. Checks
+run again, and the second reviewer sees the cumulative diff against the original
+base, including the first attempt's edits. Review remains advisory: `no_findings`
+is not merge approval, and another `changes_requested` requires another explicit
+`revise` command. There is no unattended loop or automatic commit/push/merge.
+Ignored dependencies and build outputs are not copied; install dependencies in
+each new worktree before running it.
+
+Preparation requires a completed builder with passing validation and a linked
+`changes_requested` review. It rejects edits made after review, changed Git state,
+and a moved local base branch. Only complete saved diffs of ordinary text files
+are supported (at most 100 files and 4 MiB of changed file contents); binary files,
+symlinks, submodules, and incomplete diffs need manual handling. The display diff
+is used to verify copied contents, never applied as a patch. Changes after revision
+preparation also block execution.
+
+Each parent allows one child, and each child retains the normal single-start guard.
+If preparation is interrupted, inspect its `revision.json` and any retained child
+worktree before recovery; do not blindly delete the guard or restart model calls.
+A failed revision retains partial edits and leaves its reviewer pending.
 
 ## Run the complete demo
 

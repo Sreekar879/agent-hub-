@@ -12,8 +12,13 @@ import { createApp } from './server.js';
 import { runWorker, workerConfig, WorkerClient } from './codex-worker.js';
 import { runProcess } from './agent-check.js';
 import type { Execution } from './executions.js';
+import { codingRunner } from './coding-runner.js';
+import { captureChanges, parseChanges, type Changes } from './changes.js';
+import { parseReview, type Review } from './reviews.js';
+import { collectRevision, seedRevision } from './revision-workspace.js';
 
 interface Workflow {
+  revision?: { parentFile: string; reviewExecutionId: string; review: Review; changes: Changes };
   version: 1;
   repository: string;
   baseBranch: string;
@@ -65,16 +70,68 @@ export function prepareWorkflow(options: { repoPath: string; title: string; chec
 
 function loadWorkflow(file: string): Workflow {
   const text = readFileSync(file, 'utf8');
-  if (Buffer.byteLength(text) > 65536) throw new Error('Workflow manifest is too large');
+  if (Buffer.byteLength(text) > 131072) throw new Error('Workflow manifest is too large');
   const value = JSON.parse(text) as Workflow;
   if (!value || value.version !== 1 || typeof value.repository !== 'string' || typeof value.baseBranch !== 'string' ||
       typeof value.title !== 'string' || !value.title.trim() || value.title.length > 200 || typeof value.workspacePath !== 'string' ||
       [value.builderAgentId, value.reviewerAgentId, value.builderTaskId, value.reviewTaskId].some(id => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))) {
     throw new Error('Invalid workflow manifest');
   }
+  if (value.revision) {
+    if (typeof value.revision.parentFile !== 'string' || typeof value.revision.reviewExecutionId !== 'string') throw new Error('Invalid revision provenance');
+    value.revision.review = parseReview(value.revision.review);
+    value.revision.changes = parseChanges(value.revision.changes);
+    if (value.revision.review.verdict !== 'changes_requested' || value.revision.changes.truncated) throw new Error('Revision requires complete changes and requested findings');
+  }
   value.checks = parseChecks(JSON.stringify(value.checks));
   if (!value.checks.length) throw new Error('Workflow must retain configured checks');
   return value;
+}
+
+/** Prepare one explicit revision, preserving the previous attempt and its evidence. */
+export function prepareRevision(filePath: string) {
+  const parentFile = resolve(filePath);
+  const previous = loadWorkflow(parentFile);
+  const storage = new Storage(join(dirname(parentFile), 'hub.sqlite'));
+  let build: Execution;
+  let review: Execution;
+  try {
+    const builds = storage.executions(previous.builderTaskId);
+    const reviews = storage.executions(previous.reviewTaskId);
+    if (builds.length !== 1 || reviews.length !== 1 || builds[0]?.status !== 'completed' || reviews[0]?.status !== 'completed' ||
+        storage.task(previous.builderTaskId)?.status !== 'completed' || storage.task(previous.reviewTaskId)?.status !== 'completed' ||
+        storage.task(previous.reviewTaskId)?.dependsOnTaskId !== previous.builderTaskId ||
+        builds[0].agentId !== previous.builderAgentId || reviews[0].agentId !== previous.reviewerAgentId ||
+        builds[0].validation?.status !== 'passed' || !builds[0].changes ||
+        reviews[0].review?.sourceExecutionId !== builds[0].id || reviews[0].review?.sourceTaskId !== previous.builderTaskId ||
+        reviews[0].review.verdict !== 'changes_requested') {
+      throw new Error('Revision requires a completed builder with passing checks and a linked changes_requested review');
+    }
+    build = builds[0]; review = reviews[0];
+  } finally { storage.close(); }
+  const source = prepareWorkspace({ repoPath: previous.repository, taskId: previous.builderTaskId, baseBranch: previous.baseBranch });
+  if (source.path !== previous.workspacePath || git(source.path, ['rev-parse', `refs/heads/${previous.baseBranch}`]) !== source.baseCommit) {
+    throw new Error('Selected base branch moved; prepare a new workflow or restore the pinned local base before revising');
+  }
+  const edits = collectRevision(source, build.changes!);
+  // One child per attempt. Failed preparation retains this marker and any partial artifacts.
+  const marker = join(dirname(parentFile), 'revision.json');
+  writeFileSync(marker, JSON.stringify({ status: 'preparing', reviewExecutionId: review.id }) + '\n', { flag: 'wx', mode: 0o600 });
+  const child = prepareWorkflow({ repoPath: previous.repository, title: previous.title, checks: JSON.stringify(previous.checks),
+    baseBranch: previous.baseBranch, outputParent: dirname(dirname(parentFile)) });
+  writeFileSync(marker, JSON.stringify({ status: 'preparing', childFile: child.file, reviewExecutionId: review.id }) + '\n');
+  const workspace = prepareWorkspace({ repoPath: child.repository, taskId: child.builderTaskId, baseBranch: child.baseBranch });
+  const childManifest = loadWorkflow(child.file);
+  // A partially seeded child must never be runnable as a fresh, empty workflow.
+  writeFileSync(child.file, JSON.stringify({ version: 0, error: 'Revision preparation incomplete; inspect retained worktree' }) + '\n');
+  const changes = seedRevision(workspace, edits, build.changes!);
+  const revision = { parentFile, reviewExecutionId: review.id, review: parseReview(review.review), changes };
+  const workflow: Workflow = { ...childManifest, revision };
+  const serialized = JSON.stringify(workflow, null, 2) + '\n';
+  if (Buffer.byteLength(serialized) > 131072) throw new Error('Revision manifest exceeds size limit; inspect retained artifacts');
+  writeFileSync(child.file, serialized);
+  writeFileSync(marker, JSON.stringify({ status: 'prepared', childFile: child.file, reviewExecutionId: review.id }) + '\n');
+  return { ...child, revision };
 }
 
 /** Explicit execution uses existing coding/review workers and their durable no-replay guards. */
@@ -85,7 +142,9 @@ export async function runWorkflow(filePath: string, options: { executable?: stri
     : AbortSignal.timeout(390000 + workflow.checks.reduce((sum, check) => sum + check.timeoutMs, 0));
   signal.throwIfAborted();
   const workspace = prepareWorkspace({ repoPath: workflow.repository, taskId: workflow.builderTaskId, baseBranch: workflow.baseBranch });
-  if (workspace.path !== workflow.workspacePath || git(workspace.path, ['rev-parse', 'HEAD']) !== workspace.baseCommit || git(workspace.path, ['status', '--porcelain'])) {
+  if (workspace.path !== workflow.workspacePath || git(workspace.path, ['rev-parse', 'HEAD']) !== workspace.baseCommit || git(workspace.path, ['diff', '--cached', '--name-only']) ||
+      (workflow.revision ? JSON.stringify(captureChanges(workspace)) !== JSON.stringify(workflow.revision.changes)
+        : git(workspace.path, ['status', '--porcelain']))) {
     throw new Error('Prepared workspace changed; inspect it before starting. Ignored dependency installations are allowed.');
   }
   const stored = new Storage(databasePath);
@@ -114,14 +173,14 @@ export async function runWorkflow(filePath: string, options: { executable?: stri
     const builder = workerConfig({ HUB_URL: baseUrl, WORKER_MODE: 'code', WORKER_NAME: 'workflow-builder', WORKER_REPO: workflow.repository,
       WORKER_BASE: workflow.baseBranch, WORKER_CHECKS: JSON.stringify(workflow.checks), CODEX_BIN: executable }, ['--once']);
     const reviewer = workerConfig({ HUB_URL: baseUrl, WORKER_MODE: 'review', WORKER_NAME: 'workflow-reviewer', CODEX_BIN: executable }, ['--once']);
-    const built = await runWorker(builder, signal, { client, log: message => log(`[builder] ${message}`) });
+    const built = await runWorker(builder, signal, { client, runner: codingRunner(builder, workflow.revision), log: message => log(`[builder] ${message}`) });
     if (built.processed !== 1 || built.failed) throw new Error('Builder failed; review saved validation/results and retained worktree. Reviewer remains pending.');
     const reviewed = await runWorker(reviewer, signal, { client, log: message => log(`[reviewer] ${message}`) });
     if (reviewed.processed !== 1 || reviewed.failed) throw new Error('Reviewer failed; inspect the saved execution. Builder changes are retained.');
     const build = (await client.request<{ executions: Execution[] }>(`/tasks/${workflow.builderTaskId}/executions`)).executions[0]!;
     const review = (await client.request<{ executions: Execution[] }>(`/tasks/${workflow.reviewTaskId}/executions`)).executions[0]!;
     if (build.validation?.status !== 'passed' || !review.review || review.review.sourceExecutionId !== build.id) throw new Error('Workflow evidence is incomplete');
-    const result = { status: 'completed', databasePath, workspacePath: workspace.path, builderTaskId: workflow.builderTaskId,
+    const result = { status: 'completed', ...(workflow.revision ? { parentFile: workflow.revision.parentFile, sourceReviewExecutionId: workflow.revision.reviewExecutionId } : {}), databasePath, workspacePath: workspace.path, builderTaskId: workflow.builderTaskId,
       reviewTaskId: workflow.reviewTaskId, builderExecutionId: build.id, reviewExecutionId: review.id, verdict: review.review.verdict };
     writeFileSync(evidencePath, JSON.stringify(result, null, 2) + '\n');
     log(`Workflow finished. Review verdict: ${result.verdict}. Saved results: ${evidencePath}`);
