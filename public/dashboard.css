@@ -102,3 +102,5 @@
 .diff-added{color:#a2edbc}.diff-removed{color:#ffb5ba}.diff-hunk{color:#c8bcff}
 summary:focus-visible,.diff-preview:focus-visible{outline:3px solid #a78bfa;outline-offset:3px}
 @media(max-width:700px){#review-dialog{padding:18px}.review-sync{align-items:flex-start}.diff-preview{max-height:320px}}
+
+#confirm-stopped{width:auto;margin-right:8px}

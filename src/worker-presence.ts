@@ -4,7 +4,7 @@ import { HEARTBEAT_INTERVAL_MS } from './presence.js';
 
 /** Serialize reports so a delayed idle heartbeat cannot overwrite a busy report. */
 export class HeartbeatReporter {
-  private readonly sessionId = randomUUID();
+  readonly sessionId = randomUUID();
   private executionId: string | null = null;
   private pending: Promise<void> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;

@@ -52,7 +52,7 @@ test('same-agent and unrelated-source reviews cannot be submitted through the AP
 test('schema v5 migration preserves dependency links and snapshots; new reviews survive reopening v6', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'hub-review-storage-')); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'hub.sqlite'); const h = fixture(t, new Storage(path)); h.storage.close();
-  const db = new DatabaseSync(path); db.exec('ALTER TABLE executions DROP COLUMN review; PRAGMA user_version = 5;'); db.close();
+  const db = new DatabaseSync(path); db.exec('DROP TABLE recoveries; DROP TABLE execution_heartbeats; ALTER TABLE executions DROP COLUMN review; PRAGMA user_version = 5;'); db.close();
   const migrated = new Storage(path);
   const runs = new ExecutionRegistry(migrated);
   assert.deepEqual(runs.get(h.source.id), h.saved);
@@ -62,5 +62,5 @@ test('schema v5 migration preserves dependency links and snapshots; new reviews 
   const reopened = new Storage(path);
   try { assert.deepEqual(new ExecutionRegistry(reopened).get(h.execution.id), saved); }
   finally { reopened.close(); }
-  const version = new DatabaseSync(path); assert.equal(version.prepare('PRAGMA user_version').get()?.user_version, 6); version.close();
+  const version = new DatabaseSync(path); assert.equal(version.prepare('PRAGMA user_version').get()?.user_version, 7); version.close();
 });

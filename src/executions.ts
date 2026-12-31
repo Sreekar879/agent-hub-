@@ -43,10 +43,11 @@ export class ExecutionRegistry {
 
   start(taskId: string, input: unknown): Execution {
     const body = object(input);
-    if (Object.keys(body).some((key) => !['provider', 'agentId'].includes(key)) ||
+    if (Object.keys(body).some((key) => !['provider', 'agentId', 'sessionId'].includes(key)) ||
         (body.provider !== 'codex' && body.provider !== 'claude') ||
-        typeof body.agentId !== 'string' || !body.agentId.trim()) {
-      throw new RequestError(400, 'Provide provider (codex or claude) and agentId only');
+        typeof body.agentId !== 'string' || !body.agentId.trim() ||
+        (body.sessionId !== undefined && (typeof body.sessionId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.sessionId)))) {
+      throw new RequestError(400, 'Provide provider (codex or claude), agentId and optional UUID v4 sessionId');
     }
     const task = this.storage.task(taskId);
     if (!task) throw new RequestError(404, 'Task not found');
@@ -58,7 +59,7 @@ export class ExecutionRegistry {
       id: randomUUID(), taskId, agentId: task.agentId, provider: body.provider as Execution['provider'],
       status: 'running', output: null, error: null, startedAt: new Date().toISOString(), finishedAt: null, validation: null, changes: null, review: null,
     };
-    if (!this.storage.startExecution(execution)) throw new RequestError(409, 'Task changed or already has an execution');
+    if (!this.storage.startExecution(execution, body.sessionId as string | undefined ?? null)) throw new RequestError(409, 'Task changed or already has an execution');
     return execution;
   }
 
