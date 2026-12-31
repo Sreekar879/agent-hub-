@@ -340,6 +340,71 @@ v7. Tests use isolated databases and cover migration, restart grace, expiry,
 heartbeat/completion races, duplicate requests, delayed worker results, retained
 partial files, fresh worktrees, and browser confirmation/error handling.
 
+## Repeatable crash drills and measurements (Task 17C)
+
+```sh
+npm run test:recovery
+```
+
+Requires macOS or Linux, Git, Node.js 22.13+ and installed project dependencies.
+The command takes about 65 seconds and starts its own isolated subprocesses,
+fixture repositories and databases. It never connects to your existing hub or
+calls an AI provider. A controlled CLI executable replaces Codex while the real
+coding worker, heartbeat protocol, validation runner and recovery API run normally.
+
+Two scenarios use actual `SIGKILL` failures and the production timeout windows:
+
+1. Kill a coding worker after a partial edit, then recover and complete a fresh task.
+2. Kill that worker and the hub, reopen the same SQLite database, observe restart
+   grace, then recover and complete a fresh task.
+
+Only processes created by the drill are targeted. The controlled CLI process is
+stopped separately; it also exits if its worker disappears. The harness knows
+these fixture processes were stopped before submitting recovery confirmation.
+This automated confirmation is specific to the drill, not a replacement for
+operator inspection of real workers.
+
+Each scenario rejects premature recovery, checks the durable heartbeat after a
+hub restart, submits duplicate recovery requests, runs an independent addition
+check on the retry, rejects a late original result, and verifies retained partial
+files/run records and results after SQLite reopening. It asserts one failed
+original, one completed retry, and exactly one recovery link. A nonzero exit code
+indicates a failed or cancelled drill; artifacts are retained for inspection.
+
+`data/recovery-drill-*/report.json` contains environment information, scenario
+counts, task/execution IDs, verification outcomes, and these monotonic timings:
+
+| Measurement | Start and end |
+| --- | --- |
+| `detectionMs` | Worker kill requested → recovery eligibility observed |
+| `recoveryRequestMs` | Two concurrent recovery requests started → both returned |
+| `retryCompletionMs` | Replacement worker launched → its process exited successfully |
+| `totalMs` | Worker kill requested → all scenario verification completed |
+
+The harness polls every 100 ms. Detection includes remaining server startup grace
+(and hub restart time in scenario two), not just the 20-second heartbeat timeout.
+Retry completion measures a deterministic fixture, **not model generation latency**.
+These are two local smoke-test scenarios, not production availability, throughput,
+or a statistically representative success-rate benchmark. Reports state attempted
+and completed scenario counts without extrapolating reliability percentages.
+
+Example local run on December 31, 2026 (macOS, Node 24.22.0):
+
+| Scenario | Eligibility observed | Recovery requests | Fixture retry | Total verification |
+| --- | ---: | ---: | ---: | ---: |
+| Worker crash | 29,085 ms | 3 ms | 504 ms | 29,662 ms |
+| Worker and hub crash | 30,214 ms | 9 ms | 506 ms | 30,800 ms |
+
+Both attempted scenarios passed all assertions: zero duplicate retry tasks,
+rejected late results, retained partial files, and persisted final results.
+These observations are one controlled run; timings vary by machine and load.
+
+CI runs the drill on Node 22 and 24 and uploads `report.json` as
+`recovery-drill-node-22` / `recovery-drill-node-24` artifacts with seven-day retention,
+including failure reports when available. Normal backend tests separately cover
+cancellation before startup and after fault injection. Local artifacts stay under
+gitignored `data/`; fixture logs and databases remain beside the report.
+
 ## Isolated Git workspaces (Task 11)
 
 Prepare a dedicated branch and worktree for a task independently of the worker. Run from Agent Hub, using a task UUID returned by `GET /tasks`:
@@ -896,6 +961,8 @@ src/codex-worker.ts Polling, Codex invocation, and result reporting
 src/presence.ts     Process-local worker sessions and heartbeat expiry
 src/worker-presence.ts Serialized worker heartbeat lifecycle
 src/recovery.ts     Explicit stale-execution recovery and eligibility
+src/recovery-drill.ts Real process crash scenarios and saved timing evidence
+src/recovery-drill-cli.ts Standalone opt-in recovery drill command
 src/worker-cli.ts    Worker startup and shutdown
 src/coding-runner.ts Isolated Codex editing and durable local coding results
 src/changes.ts       Bounded Git diff capture and change snapshot validation
