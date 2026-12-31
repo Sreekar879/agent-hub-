@@ -9,6 +9,50 @@ Agents perform the work themselves; the hub records and routes it. An optional
 Codex worker handles repository questions, isolated coding tasks, and saved-diff reviews.
 A builder and reviewer can coordinate through task dependencies.
 
+## Run a task against your own repository (Task 18A)
+
+Prepare one coding request and a dependent review in a dedicated database:
+
+```sh
+npm run workflow -- prepare --repo ../TextQuest --base main \
+  --title "Handle failed or malformed inventory API responses in InventoryBox without crashing; add focused regression tests and fix the existing InventoryBox tests." \
+  --checks examples/textquest-checks.json
+```
+
+The repository must already be cloned with the chosen local base branch. Preparation
+pins that branch's commit, creates an isolated builder worktree, and prints a
+`data/workflow-*/workflow.json` manifest and database path. Uncommitted changes in
+the original checkout are not copied. Preparation does not call a model or install
+dependencies. For TextQuest, install its locked frontend dependencies in the printed
+worktree before execution:
+
+```sh
+npm --prefix "<workspacePath>/ReactFrontend/ChooseYourOwnAdventure" ci --ignore-scripts
+npm run workflow -- run --file data/workflow-<suffix>/workflow.json
+```
+
+Replace placeholders with the paths printed by preparation. `run` uses your logged-in
+Codex CLI (`CODEX_BIN` may select its executable), consumes account usage, and starts
+a temporary local dashboard at the printed address. Checks are trusted operator
+commands executed in the worktree on the host; inspect their configuration and the
+repository before running. The TextQuest example checks inventory tests and the
+frontend production build; it does not validate the Java backend or entire game.
+
+The builder runs first. Only a successful build with passing configured checks
+unblocks the reviewer, which reviews the saved diff and evidence using the existing
+review worker. Review is advisory: `changes_requested` is retained in `result.json`
+and does not trigger automatic revisions. This step does not commit, push, or merge
+changes. Inspect the saved diff, validation logs, and review before accepting work.
+
+The server closes at the end; the database, worktree, and `result.json` remain.
+To browse saved task executions afterward, start the dashboard with
+`DATABASE_PATH=data/workflow-<suffix>/hub.sqlite npm start` (choose `PORT` if needed).
+The workflow has a durable single-start guard: interrupted or failed runs cannot
+silently replay model calls. Inspect retained work and use the existing explicit
+recovery tools or prepare a new workflow. A new workflow starts from its selected
+base, not the previous worktree's partial edits. Automatic revision loops are a
+later task.
+
 ## Run the complete demo
 
 Requires Node.js 22.13+ and npm. From the project directory:

@@ -21,7 +21,8 @@
     "workspace": "npm run build && node dist/src/workspace-cli.js",
     "handoff": "npm run build && node dist/src/handoff-cli.js",
     "demo:agents": "npm run build && node dist/src/live-demo-cli.js",
-    "test:recovery": "npm run build && node dist/src/recovery-drill-cli.js"
+    "test:recovery": "npm run build && node dist/src/recovery-drill-cli.js",
+    "workflow": "npm run build && node dist/src/workflow-cli.js"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
