@@ -220,6 +220,57 @@ worker tests use simulated subprocesses and cover competing claims, cancellation
 provider errors, oversized output, and lost claim/report responses without model
 charges. Live demo databases are stored in the gitignored `data/` directory.
 
+## Worker heartbeats and live status (Task 17A)
+
+Workers now report presence at startup, on execution transitions, approximately
+every five seconds while polling or running a model/check, and on graceful shutdown.
+The dashboard's agent cards show:
+
+- **online**: at least one recent worker session, with no reported running execution.
+- **busy**: a recent session reports an execution that the hub still records as running.
+- **disconnected**: no session has reported within 20 seconds, or all sessions stopped.
+
+Each worker process uses a random session ID. Multiple processes sharing one
+registered agent are aggregated; stopping an older process does not disconnect
+another live session. Reports are serialized, and each agent supports at most
+32 live sessions. A heartbeat is evidence of worker process responsiveness, not
+proof that its model is progressing. A stalled process may remain busy while
+its heartbeat loop still runs. WebSocket messaging connections are independent.
+
+`GET /workers` (also HEAD) returns `{"workers":[...]}` for all registered agents.
+Each item contains `agentId`, `status`, `lastSeenAt`, `activeSessions`, and the
+reported running `executionIds`. Presence is computed on each read. The dashboard
+refreshes it with the existing polling cycle and shows a warning if refresh fails.
+`lastSeenAt` is server receipt time, including graceful shutdown; null means no
+report since this server started. Agent registration alone does not imply online.
+
+```sh
+curl http://127.0.0.1:3000/workers
+# Worker protocol (sessionId must be a fresh UUID v4 per process):
+curl -X POST http://127.0.0.1:3000/agents/<agent-id>/heartbeat \
+  -H 'Content-Type: application/json' \
+  -d '{"sessionId":"<process-uuid>","executionId":null}'
+# During work, executionId identifies this agent's execution.
+# On graceful exit, send the same sessionId with executionId:null and stopped:true.
+```
+
+Presence is intentionally process-local: restarting the hub clears it, and workers
+become visible again on their next successful report. SQLite history and schema
+are unchanged; last-seen history is not persisted. Heartbeat failures produce a
+bounded warning and later reports retry, without cancelling or repeating model
+work. Existing workers must be restarted to enable reporting.
+
+This milestone is **observability only**. Expiry does not fail tasks, release a
+claim, grant a lease, or schedule retries. An interrupted execution can still be
+running in SQLite even when its worker is disconnected. Recovery and protection
+against late results belong to Task 17B. The existing trusted-local API has no
+authentication; session and agent IDs are identifiers, not credentials.
+
+Automated tests cover expiry at the timeout boundary, concurrent sessions,
+invalid reports, server-reset semantics, ongoing renewals, serialized shutdown,
+reporting failures, and the worker's busy-to-disconnected lifecycle. Browser tests
+exercise status transitions, failed refreshes, and mobile layout without models.
+
 ## Isolated Git workspaces (Task 11)
 
 Prepare a dedicated branch and worktree for a task independently of the worker. Run from Agent Hub, using a task UUID returned by `GET /tasks`:
@@ -771,6 +822,8 @@ src/tasks.ts        SQLite-backed assignments and validated task transitions
 src/storage.ts      Schema initialization and prepared SQLite statements
 src/executions.ts   Execution validation and atomic task/result lifecycle
 src/codex-worker.ts Polling, Codex invocation, and result reporting
+src/presence.ts     Process-local worker sessions and heartbeat expiry
+src/worker-presence.ts Serialized worker heartbeat lifecycle
 src/worker-cli.ts    Worker startup and shutdown
 src/coding-runner.ts Isolated Codex editing and durable local coding results
 src/changes.ts       Bounded Git diff capture and change snapshot validation

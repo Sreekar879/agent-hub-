@@ -8,6 +8,7 @@ import type { Execution, ExecutionResult } from './executions.js';
 import type { Task } from './tasks.js';
 import { reviewRunner } from './review-runner.js';
 import { codingRunner } from './coding-runner.js';
+import { HeartbeatReporter } from './worker-presence.js';
 import { parseChecks, type CheckCommand } from './validation.js';
 
 export interface WorkerConfig {
@@ -140,12 +141,15 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
   const log = options.log ?? console.log;
   const client = options.client ?? new WorkerClient(config.baseUrl);
   const runner = options.runner ?? (config.mode === 'code' ? codingRunner(config) : config.mode === 'review' ? reviewRunner(config, client) : codexRunner(config));
+  let heartbeat: HeartbeatReporter | undefined;
   let processed = 0;
   let failed = 0;
   try {
     await runner.prepare(signal);
     if (signal.aborted) return { processed, failed };
     const agent = await client.register(config.name);
+    heartbeat = new HeartbeatReporter(client, agent.id, log);
+    await heartbeat.start();
     log(`Worker ${agent.name} registered: ${agent.id}. Assign ${config.mode === 'code' ? 'coding tasks' : config.mode === 'review' ? 'review tasks with a builder prerequisite' : 'read-only questions'} to this agent.`);
     do {
       if (signal.aborted) break;
@@ -155,6 +159,7 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
       if (task && !signal.aborted) {
         const execution = await client.claim(task, agent.id);
         if (execution) {
+          await heartbeat.update(execution.id);
           log(`Task ${task.id}: running (execution ${execution.id})`);
           let result: ExecutionResult;
           try {
@@ -175,6 +180,7 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
             result = { status: 'failed', error: signal.aborted ? 'Worker stopped before completion' : config.mode === 'code' ? 'Coding execution failed; inspect the task workspace and local run record before retrying. Partial edits are retained.' : config.mode === 'review' ? 'Review execution failed; check prerequisite evidence, CLI login, timeout, and configuration. No accepted review was saved.' : 'Codex execution failed; check CLI login, account access, timeout, and configuration' };
           }
           await client.finish(execution.id, result);
+          await heartbeat.update(null);
           processed++;
           if (result.status === 'failed') failed++;
           log(`Task ${task.id}: ${result.status}. Result: ${config.baseUrl}/executions/${execution.id}`);
@@ -185,5 +191,5 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
       catch { if (!signal.aborted) throw new Error('Worker polling interrupted'); }
     } while (!signal.aborted);
     return { processed, failed };
-  } finally { runner.close(); }
+  } finally { await heartbeat?.stop(); runner.close(); }
 }

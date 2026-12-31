@@ -6,6 +6,7 @@ import { TaskRegistry } from './tasks.js';
 import { serveDashboard } from './dashboard.js';
 import { ExecutionRegistry } from './executions.js';
 import { Storage } from './storage.js';
+import { WorkerPresence } from './presence.js';
 
 export interface AppServer extends Server {
   closeRealtime: () => void;
@@ -26,6 +27,7 @@ function json(response: ServerResponse, status: number, body: object, head: bool
 export function createApp(options: { databasePath?: string } = {}): AppServer {
   const storage = new Storage(options.databasePath);
   const agents = new AgentRegistry(storage);
+  const presence = new WorkerPresence(storage);
   const tasks = new TaskRegistry(agents);
   const executions = new ExecutionRegistry(storage);
   const server = createServer((request, response) => {
@@ -100,6 +102,26 @@ export function createApp(options: { databasePath?: string } = {}): AppServer {
           const expected = error instanceof RequestError;
           json(response, expected ? error.status : 500,
             { error: expected ? error.message : 'Internal server error' }, head);
+        });
+        return;
+      }
+
+      const heartbeat = pathname?.match(/^\/agents\/([^/]+)\/heartbeat$/);
+      if (pathname === '/workers' || heartbeat) {
+        const handle = async (): Promise<void> => {
+          if (!heartbeat && (request.method === 'GET' || head)) json(response, 200, { workers: presence.list() }, head);
+          else if (heartbeat && request.method === 'POST') {
+            presence.report(heartbeat[1]!, await readJson(request));
+            json(response, 200, { accepted: true }, false);
+          } else {
+            response.setHeader('Allow', heartbeat ? 'POST' : 'GET, HEAD');
+            json(response, 405, { error: 'Method not allowed' }, head);
+          }
+        };
+        void handle().catch((error: unknown) => {
+          if (response.destroyed) return;
+          const expected = error instanceof RequestError;
+          json(response, expected ? error.status : 500, { error: expected ? error.message : 'Internal server error' }, head);
         });
         return;
       }

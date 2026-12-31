@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-let snapshot = { agents: [], tasks: [], messages: [] };
+let snapshot = { agents: [], tasks: [], messages: [], workers: [] };
 let loading = false;
 let submitting = false;
 function element(tag, className, text) {
@@ -45,7 +45,11 @@ function render() {
     const row = element('div', 'agent-row');
     const copy = element('div', 'agent-copy');
     copy.append(element('strong', '', agent.name), element('small', '', `Registered · ${agent.id.slice(0, 8)}`));
-    row.append(element('span', 'avatar', agent.name.slice(0, 2).toUpperCase()), copy);
+    const worker = snapshot.workers.find((item) => item.agentId === agent.id);
+    const status = worker?.status ?? 'disconnected';
+    copy.append(element('small', '', worker?.lastSeenAt ? `Last heartbeat · ${date(worker.lastSeenAt)}` : 'No heartbeat since server startup'));
+    const badge = element('span', `badge ${status === 'busy' ? 'running' : status === 'online' ? 'completed' : ''}`, status);
+    row.append(element('span', 'avatar', agent.name.slice(0, 2).toUpperCase()), copy, badge);
     return row;
   }));
   if (!snapshot.agents.length) empty('agent-list', 'No registered agents. Run npm run demo or register one through POST /agents.');
@@ -87,8 +91,8 @@ async function refresh() {
   loading = true;
   $('refresh').disabled = true;
   try {
-    const [agents, tasks, messages] = await Promise.all([api('/agents'), api('/tasks'), api('/messages')]);
-    snapshot = { agents: agents.agents, tasks: tasks.tasks, messages: messages.messages };
+    const [agents, tasks, messages, workers] = await Promise.all([api('/agents'), api('/tasks'), api('/messages'), api('/workers')]);
+    snapshot = { agents: agents.agents, tasks: tasks.tasks, messages: messages.messages, workers: workers.workers };
     render();
     if ($('review-dialog').open) void refreshReview();
     $('connection-error').hidden = true;
