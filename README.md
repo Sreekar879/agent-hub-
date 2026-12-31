@@ -6,7 +6,8 @@ Inspired by Agent Relay's coordination use case, this is an independent implemen
 not a fork. The service currently provides an HTTP foundation, persistent agent
 registration, live WebSocket messaging, and task assignment/status tracking.
 Agents perform the work themselves; the hub records and routes it. An optional
-Codex worker now handles assigned read-only repository questions.
+Codex worker handles repository questions, isolated coding tasks, and saved-diff reviews.
+A builder and reviewer can coordinate through task dependencies.
 
 ## Run the complete demo
 
@@ -53,6 +54,66 @@ runs in the demo client; the hub provides registration, routing, task tracking,
 and persistence. The 75% is a result for the four sample builds, not a benchmark
 of Agent Hub. Failures produce a nonzero exit code; waits are bounded and resources
 are closed. Demo databases remain under the gitignored `data/` directory.
+
+## Run two real Codex agents (Task 16C)
+
+```sh
+npm run demo:agents
+# Optional CLI override:
+CODEX_BIN=/absolute/path/to/codex npm run demo:agents
+```
+
+Requires Git, Node.js 22.13+, installed project dependencies, and a compatible
+Codex CLI with a working login. This opt-in command makes real model requests
+using your configured Codex account. `npm run demo` remains the simulated demo;
+normal tests and CI do not call paid models.
+
+The command creates a fresh calculator repository and SQLite database under
+`data/live-agents-*/`. It starts two worker loops in one orchestrator process;
+each assignment invokes a separate Codex CLI subprocess:
+
+1. The server rejects an early reviewer claim while the builder is pending.
+2. The builder fixes an addition bug and adds tests in its isolated Git worktree.
+3. The host runs a six-case contract kept outside the worktree, then `node --test`.
+4. Once the builder completes, the reviewer reads its saved diff and check results
+   and returns structured findings with links to the source execution IDs.
+5. The demo verifies that the primary checkout and saved diff remain unchanged,
+   reruns the independent contract, and reopens SQLite to verify both results.
+
+The reviewer reviews saved evidence, not the live repository. Its verdict is
+advisory: a completed demo may report `changes_requested` or `inconclusive`.
+Completion does not require a favorable review and is not proof of general code
+correctness. The fixed fixture is intentionally small; this is a coordination
+smoke test, not a benchmark. Both agents use Codex; Claude is not invoked.
+
+Each run retains `result.json`, `hub.sqlite`, the fixture repository, and the
+builder worktree, including on failure. The command stops its temporary server
+and workers on completion. It creates the fixture's initial commit but does not
+commit, push, or merge agent changes. Existing project/demo databases are not
+used. Cancellation and a seven-minute overall deadline stop worker activity;
+failed workflows are retained without automatically retrying model calls.
+
+To inspect a saved run, copy the printed database path and use an available port:
+
+```sh
+DATABASE_PATH='/absolute/path/to/live-agents-XXXXXX/hub.sqlite' PORT=3001 npm start
+```
+
+Open http://127.0.0.1:3001/ and select **View results** for the builder's diff and
+checks or the reviewer's findings. The review dialog can open the builder result.
+`result.json` also records both task/execution IDs and the builder worktree path.
+The `data/` directory is gitignored; these artifacts stay local.
+
+Live validation on December 30, 2026 with Codex CLI 0.163.0-alpha.11.1:
+the builder fixed addition and added four passing tests; the independent six-case
+contract passed. A separate Codex invocation reviewed the saved evidence and
+returned `no_findings`, explicitly noting its evidence-only scope. Both completed
+executions survived reopening SQLite; the primary checkout and captured diff
+remained unchanged. This records one successful run, not a reliability guarantee.
+
+Automated orchestration tests use a controlled CLI fixture to cover dependency
+gating, findings that request changes, repeated-run isolation, failed builders,
+malformed reviews, cancellation, and persistence without model charges.
 
 ## Run locally
 
@@ -724,6 +785,8 @@ src/workspace-cli.ts Workspace preparation command
 src/demo.ts         Two-agent workflow and saved-result verification
 src/demo-client.ts  Buffered WebSocket client used by the demo
 src/demo-cli.ts     Standalone demo command
+src/live-demo.ts    Opt-in real builder/reviewer demo and evidence verification
+src/live-demo-cli.ts Live demo startup and cancellation
 src/index.ts        Process startup and shutdown
 tests/              Configuration and real HTTP integration tests
 .github/workflows/  CI checks on pull requests and main
