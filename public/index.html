@@ -43,6 +43,18 @@
       <div class="dialog-actions"><button id="cancel-task" type="button" class="secondary">Cancel</button><button id="submit-task" class="primary" type="submit">Create task</button></div>
     </form>
   </dialog>
+  <dialog id="recovery-dialog" aria-labelledby="recovery-title">
+    <form id="recovery-form">
+      <div class="dialog-heading"><h2 id="recovery-title">Recover interrupted work</h2><button id="close-recovery" type="button" aria-label="Close recovery" class="icon-button">×</button></div>
+      <p id="recovery-task" class="muted"></p>
+      <p class="review-note">A missing heartbeat does not prove the worker stopped. Stop its process and child commands before retrying. The old execution will be marked failed and reject late results.</p>
+      <p class="review-note">Partial files and run records stay in the original worktree. The retry uses a new task and fresh worktree; it does not resume those edits. Existing dependent tasks stay linked to the original task.</p>
+      <p class="review-note">A running worker may pick up the retry immediately and consume model usage.</p>
+      <label><input id="confirm-stopped" type="checkbox" required> I confirmed the original worker and its child processes have stopped.</label>
+      <p id="recovery-error" role="alert" class="form-error" hidden></p>
+      <div class="dialog-actions"><button id="cancel-recovery" type="button" class="secondary">Cancel</button><button id="submit-recovery" type="submit" class="primary">Create retry task</button></div>
+    </form>
+  </dialog>
   <dialog id="review-dialog" aria-labelledby="review-title">
     <div class="dialog-heading"><h2 id="review-title">Execution results</h2><button id="close-review" type="button" aria-label="Close results" class="icon-button">×</button></div>
     <p id="review-task" class="muted"></p>

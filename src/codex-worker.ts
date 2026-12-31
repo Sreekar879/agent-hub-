@@ -105,8 +105,8 @@ export class WorkerClient {
       return agent;
     }
   }
-  async claim(task: Task, agentId: string): Promise<Execution | undefined> {
-    try { return (await this.request<{ execution: Execution }>(`/tasks/${encodeURIComponent(task.id)}/executions`, 'POST', { provider: 'codex', agentId })).execution; }
+  async claim(task: Task, agentId: string, sessionId?: string): Promise<Execution | undefined> {
+    try { return (await this.request<{ execution: Execution }>(`/tasks/${encodeURIComponent(task.id)}/executions`, 'POST', { provider: 'codex', agentId, ...(sessionId ? { sessionId } : {}) })).execution; }
     catch (error) {
       if (error instanceof HttpError && error.status === 409) return undefined;
       // An ambiguous response must never cause a model call or a second claim.
@@ -157,7 +157,7 @@ export async function runWorker(config: WorkerConfig, signal: AbortSignal, optio
       const task = tasks.find((task) => task.agentId === agent.id && task.status === 'pending' &&
         (!task.dependsOnTaskId || task.dependencyStatus === 'completed'));
       if (task && !signal.aborted) {
-        const execution = await client.claim(task, agent.id);
+        const execution = await client.claim(task, agent.id, heartbeat.sessionId);
         if (execution) {
           await heartbeat.update(execution.id);
           log(`Task ${task.id}: running (execution ${execution.id})`);

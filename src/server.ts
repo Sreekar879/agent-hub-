@@ -7,6 +7,7 @@ import { serveDashboard } from './dashboard.js';
 import { ExecutionRegistry } from './executions.js';
 import { Storage } from './storage.js';
 import { WorkerPresence } from './presence.js';
+import { RecoveryRegistry } from './recovery.js';
 
 export interface AppServer extends Server {
   closeRealtime: () => void;
@@ -24,10 +25,11 @@ function json(response: ServerResponse, status: number, body: object, head: bool
 }
 
 /** Create an HTTP server without opening a port, so tests own its lifecycle. */
-export function createApp(options: { databasePath?: string } = {}): AppServer {
+export function createApp(options: { databasePath?: string; now?: () => number } = {}): AppServer {
   const storage = new Storage(options.databasePath);
   const agents = new AgentRegistry(storage);
-  const presence = new WorkerPresence(storage);
+  const presence = new WorkerPresence(storage, options.now);
+  const recovery = new RecoveryRegistry(storage, options.now);
   const tasks = new TaskRegistry(agents);
   const executions = new ExecutionRegistry(storage);
   const server = createServer((request, response) => {
@@ -49,6 +51,25 @@ export function createApp(options: { databasePath?: string } = {}): AppServer {
           throw new RequestError(400, 'Use limit between 1 and 100; no other query parameters are supported');
         }
         json(response, 200, { messages: storage.messages(Number(raw)) }, head);
+        return;
+      }
+
+      const recoverMatch = pathname?.match(/^\/executions\/([^/]+)\/recovery$/);
+      if (pathname === '/recoveries' || recoverMatch) {
+        const handle = async (): Promise<void> => {
+          if (!recoverMatch && (request.method === 'GET' || head)) json(response, 200, { recoveries: recovery.list() }, head);
+          else if (recoverMatch && request.method === 'POST') {
+            json(response, 200, recovery.recover(recoverMatch[1]!, await readJson(request)), false);
+          } else {
+            response.setHeader('Allow', recoverMatch ? 'POST' : 'GET, HEAD');
+            json(response, 405, { error: 'Method not allowed' }, head);
+          }
+        };
+        void handle().catch((error: unknown) => {
+          if (response.destroyed) return;
+          const expected = error instanceof RequestError;
+          json(response, expected ? error.status : 500, { error: expected ? error.message : 'Internal server error' }, head);
+        });
         return;
       }
 

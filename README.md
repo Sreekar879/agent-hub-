@@ -209,8 +209,8 @@ response is lost, the worker reads the saved execution and retries reporting up
 to three times; it does not rerun Codex. If the claim or saved result cannot be
 confirmed, it exits instead of taking another task. An abrupt crash or unavailable
 hub can leave a running execution and lose an unsaved answer. There are no leases,
-automatic recovery, or automatic task retries; inspect that execution, mark it
-failed if appropriate, and create a new task deliberately. Worker identity is not
+automatic recovery, or automatic task retries. Task 17B below provides an explicit
+recovery action for stale running executions after the old worker is stopped. Worker identity is not
 authentication; run this only with the trusted local hub.
 
 Validation on December 28, 2026: a task created through the browser dashboard was
@@ -255,21 +255,90 @@ curl -X POST http://127.0.0.1:3000/agents/<agent-id>/heartbeat \
 ```
 
 Presence is intentionally process-local: restarting the hub clears it, and workers
-become visible again on their next successful report. SQLite history and schema
-are unchanged; last-seen history is not persisted. Heartbeat failures produce a
+become visible again on their next successful report. Agent last-seen history is not persisted. Task 17B separately persists
+per-execution heartbeat evidence for controlled recovery. Heartbeat failures produce a
 bounded warning and later reports retry, without cancelling or repeating model
 work. Existing workers must be restarted to enable reporting.
 
 This milestone is **observability only**. Expiry does not fail tasks, release a
 claim, grant a lease, or schedule retries. An interrupted execution can still be
-running in SQLite even when its worker is disconnected. Recovery and protection
-against late results belong to Task 17B. The existing trusted-local API has no
+running in SQLite even when its worker is disconnected. Task 17B below adds explicit recovery and protection
+against late results using durable per-execution heartbeat evidence. The existing trusted-local API has no
 authentication; session and agent IDs are identifiers, not credentials.
 
 Automated tests cover expiry at the timeout boundary, concurrent sessions,
 invalid reports, server-reset semantics, ongoing renewals, serialized shutdown,
 reporting failures, and the worker's busy-to-disconnected lifecycle. Browser tests
 exercise status transitions, failed refreshes, and mobile layout without models.
+
+## Controlled recovery of interrupted executions (Task 17B)
+
+A worker crash can leave an execution recorded as running. The hub now persists
+an execution's last heartbeat and worker session in SQLite. After **20 seconds**
+without an execution heartbeat, the task board offers **Recover interrupted work**.
+Every server startup also imposes a **30-second grace period**, allowing surviving
+workers to reconnect before recovery becomes eligible. Idle heartbeats from another
+process using the same agent name do not renew an abandoned execution.
+
+Before recovering, inspect the original worktree and local `.run.json` record,
+and confirm the old worker **and its child model/validation processes have stopped**.
+The dialog requires this confirmation. A missing heartbeat can mean a network
+failure, not a dead process; the hub does not terminate processes or roll back
+external side effects. A graceful worker cancellation that already saved `failed`
+is terminal, not an interrupted running execution; create a new task for that case.
+
+Recovery makes one atomic SQLite transaction:
+
+1. Recheck that the source execution is still running and its heartbeat is stale.
+2. Mark that execution and its task failed, preserving any saved evidence.
+3. Create one pending task with a new ID, the same title, assignee and prerequisite.
+4. Save a durable link between the original execution/task and the retry task.
+
+The retry can be claimed immediately by a running worker and can consume model
+usage. Coding mode creates a **fresh worktree from its configured local base**.
+Original partial edits, branches and local run records remain untouched; they are
+not copied or resumed. Inspect them before deciding whether a fresh retry is
+appropriate. The base branch may have advanced since the original attempt.
+Existing downstream tasks still depend on the failed original, so they remain
+blocked; explicitly create new downstream tasks referencing the retry as needed.
+
+Late completion reports to the original execution receive HTTP 409. It never
+becomes running again, and its execution ID cannot overwrite the retry result.
+Concurrent recovery requests and retries after a lost response return the same
+retry task; they cannot create multiple retries for one source execution. A fresh
+heartbeat or completed result that wins the transaction prevents recovery.
+There is no automatic task retry, model replay, process killing, or lease-based
+cancellation. Session IDs remain identifiers within the trusted-local API.
+
+```sh
+# Running executions with eligibility/reason, plus completed recovery links:
+curl http://127.0.0.1:3000/recoveries
+# Only after inspecting work and confirming all old worker processes are stopped:
+curl -X POST http://127.0.0.1:3000/executions/<execution-id>/recovery \
+  -H 'Content-Type: application/json' \
+  -d '{"confirmStopped":true}'
+```
+
+GET/HEAD `/recoveries` includes `sourceExecutionId`, `sourceTaskId`, `retryTaskId`,
+`recoveredAt`, `lastHeartbeatAt`, `trackedSession`, `eligible`, and `reason`
+(`startup_grace`, `recent_heartbeat`, `stale`, or `recovered`). POST recovery returns
+HTTP 200 with `{recovery, task}` on both the first success and idempotent repeats.
+It rejects missing confirmation with 400, missing executions with 404, and active,
+terminal, or startup-grace executions with 409. A repeat of an already successful
+recovery returns its existing retry even after restart or retry completion.
+
+Execution-start requests now accept optional `sessionId` (UUID v4); current workers
+supply it. Only that session can renew the execution heartbeat. Legacy running
+executions migrate with their start time and no session; their first valid busy
+heartbeat binds a session. `trackedSession:false` flags missing session evidence,
+so operator inspection is especially important for legacy workers. The dashboard's
+agent presence still resets on restart, but execution heartbeat evidence persists.
+
+SQLite schema **7** adds heartbeat and recovery tables, preserving prior records.
+Stop the server and back up its database before upgrading; older versions reject
+v7. Tests use isolated databases and cover migration, restart grace, expiry,
+heartbeat/completion races, duplicate requests, delayed worker results, retained
+partial files, fresh worktrees, and browser confirmation/error handling.
 
 ## Isolated Git workspaces (Task 11)
 
@@ -803,12 +872,14 @@ result text, validation reports, and diff previews. Other
 JSON endpoints, including execution creation, retain the 8 KiB limit. Store final
 answers and concise error messages, not credentials or private model reasoning.
 
-SQLite schema version 6 retains dependencies and snapshots, adds structured reviews, and migrates v1/v2/v3/v4/v5 databases
+SQLite schema version 7 retains dependencies, snapshots and reviews, adds execution
+heartbeats and recovery links, and migrates v1/v2/v3/v4/v5/v6 databases
 without deleting existing records. Back up a stopped database before upgrading;
 older application versions reject the new schema. This milestone allows **one
 execution per task**; create a new task to retry. Running executions remain
-running after a restart until explicitly finished; automatic recovery, worker
-leases, and task retries are not implemented yet.
+running after a restart until explicitly finished or recovered. Task 17B provides
+operator-controlled recovery into a new task; automatic recovery and lease-based
+cancellation are not implemented.
 
 ## Layout
 
@@ -824,6 +895,7 @@ src/executions.ts   Execution validation and atomic task/result lifecycle
 src/codex-worker.ts Polling, Codex invocation, and result reporting
 src/presence.ts     Process-local worker sessions and heartbeat expiry
 src/worker-presence.ts Serialized worker heartbeat lifecycle
+src/recovery.ts     Explicit stale-execution recovery and eligibility
 src/worker-cli.ts    Worker startup and shutdown
 src/coding-runner.ts Isolated Codex editing and durable local coding results
 src/changes.ts       Bounded Git diff capture and change snapshot validation

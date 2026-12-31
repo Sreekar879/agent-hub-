@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import type { Agent } from './agents.js';
 import type { Execution } from './executions.js';
 import type { Task } from './tasks.js';
+import type { RecoveryRecord } from './recovery.js';
 
 export interface Message {
   type: string;
@@ -26,7 +27,7 @@ export class Storage {
     try {
       this.db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
       const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
-      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6) throw new Error('Unsupported database schema version');
+      if (version !== 0 && version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7) throw new Error('Unsupported database schema version');
       this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;');
       if (version === 0) {
         this.db.exec(`
@@ -85,17 +86,33 @@ export class Storage {
           PRAGMA user_version = 4;
           COMMIT;`);
       }
-      if (version !== 5 && version !== 6) {
+      if (version !== 5 && version !== 6 && version !== 7) {
         this.db.exec(`BEGIN IMMEDIATE;
           ALTER TABLE tasks ADD COLUMN dependsOnTaskId TEXT REFERENCES tasks(id)
             CHECK(dependsOnTaskId IS NULL OR dependsOnTaskId != id);
           PRAGMA user_version = 5;
           COMMIT;`);
       }
-      if (version !== 6) {
+      if (version !== 6 && version !== 7) {
         this.db.exec(`BEGIN IMMEDIATE;
           ALTER TABLE executions ADD COLUMN review TEXT;
           PRAGMA user_version = 6;
+          COMMIT;`);
+      }
+      if (version !== 7) {
+        this.db.exec(`BEGIN IMMEDIATE;
+          CREATE TABLE execution_heartbeats (
+            executionId TEXT PRIMARY KEY REFERENCES executions(id),
+            sessionId TEXT, lastSeenAt TEXT NOT NULL
+          ) STRICT;
+          INSERT INTO execution_heartbeats SELECT id, NULL, startedAt FROM executions WHERE status = 'running';
+          CREATE TABLE recoveries (
+            sourceExecutionId TEXT PRIMARY KEY REFERENCES executions(id),
+            sourceTaskId TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+            retryTaskId TEXT NOT NULL UNIQUE REFERENCES tasks(id),
+            recoveredAt TEXT NOT NULL
+          ) STRICT;
+          PRAGMA user_version = 7;
           COMMIT;`);
       }
     } catch (error) {
@@ -175,7 +192,7 @@ export class Storage {
     }
   }
 
-  startExecution(execution: Execution): boolean {
+  startExecution(execution: Execution, sessionId: string | null = null): boolean {
     return this.transaction(() => {
       const changed = this.db.prepare(`UPDATE tasks SET status = 'running', updatedAt = ?
         WHERE id = ? AND agentId = ? AND status = 'pending'
@@ -187,6 +204,7 @@ export class Storage {
       this.db.prepare(`INSERT INTO executions (id, taskId, agentId, provider, status, output, error, startedAt, finishedAt)
         VALUES (?, ?, ?, ?, 'running', NULL, NULL, ?, NULL)`)
         .run(execution.id, execution.taskId, execution.agentId, execution.provider, execution.startedAt);
+      this.db.prepare('INSERT INTO execution_heartbeats VALUES (?, ?, ?)').run(execution.id, sessionId, execution.startedAt);
       return true;
     });
   }
@@ -205,6 +223,57 @@ export class Storage {
         WHERE id = ? AND agentId = ? AND status = 'running'`)
         .run(execution.status, execution.finishedAt, execution.taskId, execution.agentId).changes === 1;
     });
+  }
+
+  executionHeartbeat(id: string): { sessionId: string | null; lastSeenAt: string } | undefined {
+    return this.db.prepare('SELECT sessionId, lastSeenAt FROM execution_heartbeats WHERE executionId = ?').get(id) as
+      { sessionId: string | null; lastSeenAt: string } | undefined;
+  }
+
+  renewExecutionHeartbeat(id: string, agentId: string, sessionId: string, timestamp: string): boolean {
+    return this.db.prepare(`UPDATE execution_heartbeats SET sessionId = ?, lastSeenAt = MAX(lastSeenAt, ?)
+      WHERE executionId = ? AND (sessionId IS NULL OR sessionId = ?)
+      AND EXISTS (SELECT 1 FROM executions WHERE id = ? AND agentId = ? AND status = 'running')`)
+      .run(sessionId, timestamp, id, sessionId, id, agentId).changes === 1;
+  }
+
+  runningExecutions(): Execution[] {
+    return this.db.prepare("SELECT * FROM executions WHERE status = 'running' ORDER BY rowid").all().map(row => this.decodeExecution(row));
+  }
+
+  recovery(id: string): RecoveryRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM recoveries WHERE sourceExecutionId = ?').get(id);
+    return row ? { ...row } as unknown as RecoveryRecord : undefined;
+  }
+
+  recoveries(): RecoveryRecord[] {
+    return this.db.prepare('SELECT * FROM recoveries ORDER BY rowid').all() as unknown as RecoveryRecord[];
+  }
+
+  /** Atomic stale check, terminal fence, fresh task and unique recovery link. */
+  recoverExecution(id: string, retry: Task, cutoff: string, timestamp: string): RecoveryRecord | undefined {
+    let record: RecoveryRecord | undefined;
+    this.transaction(() => {
+      record = this.recovery(id);
+      if (record) return true;
+      const source = this.execution(id);
+      if (!source || source.status !== 'running') return false;
+      const heartbeat = this.executionHeartbeat(id);
+      if ((heartbeat?.lastSeenAt ?? source.startedAt) > cutoff) return false;
+      const original = this.task(source.taskId);
+      if (!original || original.status !== 'running' || original.agentId !== source.agentId) return false;
+      const finishedAt = new Date(Math.max(Date.parse(timestamp), Date.parse(source.startedAt))).toISOString();
+      const changed = this.db.prepare(`UPDATE executions SET status = 'failed',
+        error = 'Interrupted execution recovered by operator. Partial work and local records are retained; late results are rejected.', finishedAt = ?
+        WHERE id = ? AND status = 'running'`).run(finishedAt, id).changes;
+      if (changed !== 1) return false;
+      this.db.prepare("UPDATE tasks SET status = 'failed', updatedAt = ? WHERE id = ?").run(finishedAt, source.taskId);
+      this.addTask({ ...retry, title: original.title, agentId: original.agentId, dependsOnTaskId: original.dependsOnTaskId });
+      record = { sourceExecutionId: id, sourceTaskId: source.taskId, retryTaskId: retry.id, recoveredAt: timestamp };
+      this.db.prepare('INSERT INTO recoveries VALUES (?, ?, ?, ?)').run(id, source.taskId, retry.id, timestamp);
+      return true;
+    });
+    return record;
   }
 
   addMessage(message: Message): void {

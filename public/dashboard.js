@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-let snapshot = { agents: [], tasks: [], messages: [], workers: [] };
+let snapshot = { agents: [], tasks: [], messages: [], workers: [], recoveries: [] };
 let loading = false;
 let submitting = false;
 function element(tag, className, text) {
@@ -23,6 +23,16 @@ function renderTasks() {
         : task.dependencyStatus === 'failed' ? 'Blocked: prerequisite failed' : 'Waiting for prerequisite';
       copy.append(element('p', 'task-dependency', `${state}: ${parent?.title ?? task.dependsOnTaskId}`));
     }
+    const recovery = snapshot.recoveries.find((item) => item.sourceTaskId === task.id);
+    if (recovery?.eligible) {
+      copy.append(element('p', 'review-warning', 'Execution heartbeat missing. Inspect the worker before retrying.'));
+      const recover = element('button', 'text-button recovery-button', 'Recover interrupted work');
+      recover.type = 'button'; recover.dataset.executionId = recovery.sourceExecutionId;
+      recover.addEventListener('click', () => openRecovery(task, recovery)); copy.append(recover);
+    }
+    if (recovery?.retryTaskId) copy.append(element('p', 'task-dependency', `Recovered · retry task ${recovery.retryTaskId}`));
+    const source = snapshot.recoveries.find((item) => item.retryTaskId === task.id);
+    if (source) copy.append(element('p', 'task-dependency', `Retry of task ${source.sourceTaskId}`));
     const review = element('button', 'text-button review-button', 'View results');
     review.type = 'button';
     review.dataset.taskId = task.id;
@@ -91,8 +101,8 @@ async function refresh() {
   loading = true;
   $('refresh').disabled = true;
   try {
-    const [agents, tasks, messages, workers] = await Promise.all([api('/agents'), api('/tasks'), api('/messages'), api('/workers')]);
-    snapshot = { agents: agents.agents, tasks: tasks.tasks, messages: messages.messages, workers: workers.workers };
+    const [agents, tasks, messages, workers, recoveries] = await Promise.all([api('/agents'), api('/tasks'), api('/messages'), api('/workers'), api('/recoveries')]);
+    snapshot = { agents: agents.agents, tasks: tasks.tasks, messages: messages.messages, workers: workers.workers, recoveries: recoveries.recoveries };
     render();
     if ($('review-dialog').open) void refreshReview();
     $('connection-error').hidden = true;
@@ -260,4 +270,45 @@ $('review-dialog').addEventListener('close', () => {
   reviewGeneration++;
   const button = [...document.querySelectorAll('.review-button')].find((node) => node.dataset.taskId === selectedTask?.id);
   (button ?? $('task-filter')).focus();
+});
+
+let recoverySelection;
+let recovering = false;
+function openRecovery(task, recovery) {
+  recoverySelection = recovery;
+  $('recovery-task').textContent = task.title;
+  $('confirm-stopped').checked = false;
+  $('recovery-error').hidden = true;
+  $('recovery-dialog').showModal();
+  $('confirm-stopped').focus();
+}
+for (const id of ['close-recovery', 'cancel-recovery']) $(id).addEventListener('click', () => $('recovery-dialog').close());
+$('recovery-dialog').addEventListener('cancel', (event) => { if (recovering) event.preventDefault(); });
+$('recovery-dialog').addEventListener('close', () => {
+  const button = [...document.querySelectorAll('.recovery-button')].find(node => node.dataset.executionId === recoverySelection?.sourceExecutionId);
+  (button ?? $('task-filter')).focus();
+});
+$('recovery-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (recovering || !recoverySelection || !$('confirm-stopped').checked) return;
+  recovering = true;
+  const selection = recoverySelection;
+  for (const id of ['close-recovery', 'cancel-recovery', 'submit-recovery', 'confirm-stopped']) $(id).disabled = true;
+  $('recovery-error').hidden = true;
+  try {
+    const result = await api(`/executions/${encodeURIComponent(selection.sourceExecutionId)}/recovery`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmStopped: true }),
+    });
+    $('recovery-dialog').close();
+    $('notice').textContent = `Retry task created: ${result.task.id}. Original work retained.`;
+    $('notice').hidden = false;
+    setTimeout(() => { $('notice').hidden = true; }, 8000);
+    await refresh();
+  } catch (error) {
+    $('recovery-error').textContent = `Recovery not confirmed: ${error.message}. Refresh or retry this request; the same execution can create only one retry.`;
+    $('recovery-error').hidden = false;
+  } finally {
+    recovering = false;
+    for (const id of ['close-recovery', 'cancel-recovery', 'submit-recovery', 'confirm-stopped']) $(id).disabled = false;
+  }
 });

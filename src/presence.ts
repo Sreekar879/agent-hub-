@@ -22,6 +22,12 @@ export class WorkerPresence {
       if (!execution || execution.agentId !== agentId) throw new RequestError(409, 'Execution does not belong to this agent');
     }
     const time = this.now();
+    if (body.executionId !== null && !body.stopped) {
+      const execution = this.storage.execution(body.executionId as string)!;
+      if (execution.status === 'running' && !this.storage.renewExecutionHeartbeat(execution.id, agentId, body.sessionId, new Date(time).toISOString())) {
+        throw new RequestError(409, 'Execution belongs to another worker session');
+      }
+    }
     const sessions = this.sessions.get(agentId) ?? new Map<string, Session>();
     for (const [id, session] of sessions) if (time - session.seen >= HEARTBEAT_TIMEOUT_MS) sessions.delete(id);
     if (body.stopped) sessions.delete(body.sessionId);
