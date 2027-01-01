@@ -9,6 +9,53 @@ Agents perform the work themselves; the hub records and routes it. An optional
 Codex worker handles repository questions, isolated coding tasks, and saved-diff reviews.
 A builder and reviewer can coordinate through task dependencies.
 
+## Prepare workflows from the dashboard (Task 19A)
+
+Configure the local repositories the dashboard may use, then start the server:
+
+```sh
+HUB_REPOSITORIES_FILE=examples/repositories.example.json npm run dev
+```
+
+The example expects TextQuest beside the Agent Hub checkout. Edit the configuration
+for your own repositories: each entry has a unique `id`, display `name`, local Git
+root `path`, optional `baseBranch` (defaults to `main`), and nonempty `checks` array
+in the same format as `examples/textquest-checks.json`. Relative repository paths
+resolve from the configuration file's directory. Configuration is read at startup;
+restart the server to change it. No repositories are enabled by default.
+
+Under **Repository workflows**, select **New workflow**, choose a configured
+repository, and describe the coding task. **Prepare workflow** creates an isolated
+worktree, dedicated database, and linked pending builder/reviewer tasks. It does
+not run checks, install dependencies, or call a model. The workflow appears as
+**Prepared**; existing task-board data still refers to the dashboard's own database.
+Running and monitoring prepared workflows from the dashboard is the next task.
+
+Preparation records live in `data/dashboard-workflows` by default. Set
+`HUB_WORKFLOW_DIRECTORY` to choose another persistent directory. Each request has
+a UUID record pointing to its CLI-compatible `workflow.json`; artifacts are grouped
+under a matching UUID directory, including partial preparation failures. Its prepared
+tasks and database remain in that workflow directory. Records survive server restarts.
+The dashboard list reflects preparation state, not subsequent CLI execution status.
+CLI execution remains available with the recorded manifest after dependency setup.
+
+The browser sends only a configured repository ID, task title, and UUID request ID;
+filesystem paths, base branches, and check commands come from operator configuration.
+The workflow endpoints require a loopback Host and reject foreign browser origins.
+These checks are not authentication against other local processes.
+
+- `GET /repositories`: configured display names, base branches, and check names.
+- `GET /workflows`: saved preparation records without local paths.
+- `POST /workflows`: `{ "repositoryId": "textquest", "title": "Fix inventory errors", "requestId": "<UUID v4>" }`.
+
+A successful new request returns 201; replaying the same request returns the existing
+record with 200. Reusing its ID for different input returns 409. The form retains
+its request ID across ambiguous failures and page reloads in the same tab. If tab
+storage is unavailable, retries retain their ID only until the page is reloaded.
+Failed or interrupted preparation is retained for inspection and never silently
+restarted. Inspect the request record and local worktree records before creating a
+new attempt. Do not remove records merely to bypass this guard.
+
 ## Run a task against your own repository (Task 18A)
 
 Prepare one coding request and a dependent review in a dedicated database:

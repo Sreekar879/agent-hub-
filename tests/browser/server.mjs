@@ -1,0 +1,15 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createApp } from '../../dist/src/server.js';
+const root = mkdtempSync(join(tmpdir(), 'hub-browser-'));
+const repo = join(root, 'repo');
+execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'pipe' });
+writeFileSync(join(repo, 'README.md'), 'Browser fixture\n');
+execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
+execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', 'fixture'], { cwd: repo, stdio: 'pipe' });
+const server = createApp({ workflowDirectory: join(root, 'workflows'), repositories: [{ id: 'fixture', name: 'Example repository', path: repo, baseBranch: 'main', checks: [{ name: 'Unit tests', command: process.execPath, args: ['-e', 'process.exit(99)'], timeoutMs: 1000 }] }] });
+server.listen(3017, '127.0.0.1');
+const stop = () => { server.closeRealtime(); server.closeAllConnections(); server.close(() => { rmSync(root, { recursive: true, force: true }); }); };
+process.once('SIGTERM', stop); process.once('SIGINT', stop);

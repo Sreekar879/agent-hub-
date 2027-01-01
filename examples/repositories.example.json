@@ -1,0 +1,34 @@
+[
+  {
+    "id": "textquest",
+    "name": "TextQuest",
+    "path": "../../TextQuest",
+    "baseBranch": "main",
+    "checks": [
+      {
+        "name": "Inventory regression tests",
+        "command": "npm",
+        "args": [
+          "--prefix",
+          "ReactFrontend/ChooseYourOwnAdventure",
+          "test",
+          "--",
+          "--run",
+          "src/test/InventoryBox.test.jsx"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "name": "Frontend build",
+        "command": "npm",
+        "args": [
+          "--prefix",
+          "ReactFrontend/ChooseYourOwnAdventure",
+          "run",
+          "build"
+        ],
+        "timeoutMs": 120000
+      }
+    ]
+  }
+]

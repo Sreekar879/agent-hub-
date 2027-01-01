@@ -8,6 +8,7 @@ import { ExecutionRegistry } from './executions.js';
 import { Storage } from './storage.js';
 import { WorkerPresence } from './presence.js';
 import { RecoveryRegistry } from './recovery.js';
+import { DashboardWorkflows, type RepositoryConfig } from './dashboard-workflows.js';
 
 export interface AppServer extends Server {
   closeRealtime: () => void;
@@ -25,7 +26,8 @@ function json(response: ServerResponse, status: number, body: object, head: bool
 }
 
 /** Create an HTTP server without opening a port, so tests own its lifecycle. */
-export function createApp(options: { databasePath?: string; now?: () => number } = {}): AppServer {
+export function createApp(options: { databasePath?: string; now?: () => number; repositories?: RepositoryConfig[]; workflowDirectory?: string } = {}): AppServer {
+  const workflows = new DashboardWorkflows(options.repositories ?? [], options.workflowDirectory ?? 'data/dashboard-workflows');
   const storage = new Storage(options.databasePath);
   const agents = new AgentRegistry(storage);
   const presence = new WorkerPresence(storage, options.now);
@@ -38,6 +40,33 @@ export function createApp(options: { databasePath?: string; now?: () => number }
 
     try {
       if (serveDashboard(pathname ?? '/', request, response)) return;
+      if (pathname === '/repositories' || pathname === '/workflows') {
+        // Keep filesystem preparation local, including protection against cross-origin browser requests.
+        const host = request.headers.host ?? '';
+        let local = false;
+        try { local = ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(`http://${host}`).hostname); } catch { /* Invalid Host. */ }
+        if (!local || (request.headers.origin && request.headers.origin !== `http://${host}`)) {
+          request.resume();
+          throw new RequestError(403, 'Workflow access requires the local dashboard origin');
+        }
+        const handle = async (): Promise<void> => {
+          if (request.method === 'GET' || head) {
+            json(response, 200, pathname === '/repositories' ? { repositories: workflows.catalog() } : { workflows: workflows.list() }, head);
+          } else if (pathname === '/workflows' && request.method === 'POST') {
+            const result = workflows.prepare(await readJson(request));
+            json(response, result.created ? 201 : 200, { workflow: result.workflow }, false);
+          } else {
+            response.setHeader('Allow', pathname === '/workflows' ? 'GET, HEAD, POST' : 'GET, HEAD');
+            json(response, 405, { error: 'Method not allowed' }, head);
+          }
+        };
+        void handle().catch((error: unknown) => {
+          if (response.destroyed) return;
+          const expected = error instanceof RequestError;
+          json(response, expected ? error.status : 500, { error: expected ? error.message : 'Could not access workflow records' }, head);
+        });
+        return;
+      }
       if (pathname === '/messages') {
         if (request.method !== 'GET' && !head) {
           response.setHeader('Allow', 'GET, HEAD');
