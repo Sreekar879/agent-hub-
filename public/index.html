@@ -82,5 +82,13 @@
     <div id="review-content"></div>
   </dialog>
   <div id="notice" role="status" aria-live="polite" class="notice" hidden></div>
+<dialog id="workflow-run-dialog" aria-labelledby="workflow-run-title">
+    <div class="dialog-heading"><h2 id="workflow-run-title">Workflow execution</h2><button id="close-workflow-run" class="icon-button" aria-label="Close workflow execution">×</button></div>
+    <p id="workflow-run-error" class="error" role="alert" hidden></p>
+    <p id="workflow-run-status" role="status">Loading workflow…</p>
+    <div id="workflow-run-content"></div>
+    <p class="review-note">Starting uses your configured Codex account and runs the repository's configured checks locally. Install trusted dependencies in the workspace first. Reviews are advisory; inspect changes before merging.</p>
+    <div class="dialog-actions"><button id="refresh-workflow-run" class="secondary">Refresh results</button><button id="start-workflow-run" disabled>Start Codex workflow</button></div>
+  </dialog>
 </body>
 </html>

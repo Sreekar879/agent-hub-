@@ -13,6 +13,7 @@ import { DashboardWorkflows, type RepositoryConfig } from './dashboard-workflows
 export interface AppServer extends Server {
   closeRealtime: () => void;
   closeStorage: () => void;
+  stopWorkflows: () => Promise<void>;
 }
 
 function json(response: ServerResponse, status: number, body: object, head: boolean): void {
@@ -26,8 +27,8 @@ function json(response: ServerResponse, status: number, body: object, head: bool
 }
 
 /** Create an HTTP server without opening a port, so tests own its lifecycle. */
-export function createApp(options: { databasePath?: string; now?: () => number; repositories?: RepositoryConfig[]; workflowDirectory?: string } = {}): AppServer {
-  const workflows = new DashboardWorkflows(options.repositories ?? [], options.workflowDirectory ?? 'data/dashboard-workflows');
+export function createApp(options: { databasePath?: string; now?: () => number; repositories?: RepositoryConfig[]; workflowDirectory?: string; codexExecutable?: string } = {}): AppServer {
+  const workflows = new DashboardWorkflows(options.repositories ?? [], options.workflowDirectory ?? 'data/dashboard-workflows', options.codexExecutable);
   const storage = new Storage(options.databasePath);
   const agents = new AgentRegistry(storage);
   const presence = new WorkerPresence(storage, options.now);
@@ -40,7 +41,8 @@ export function createApp(options: { databasePath?: string; now?: () => number; 
 
     try {
       if (serveDashboard(pathname ?? '/', request, response)) return;
-      if (pathname === '/repositories' || pathname === '/workflows') {
+      const workflowItem = pathname?.match(/^\/workflows\/([^/]+)(\/run)?$/);
+      if (pathname === '/repositories' || pathname === '/workflows' || workflowItem) {
         // Keep filesystem preparation local, including protection against cross-origin browser requests.
         const host = request.headers.host ?? '';
         let local = false;
@@ -50,7 +52,11 @@ export function createApp(options: { databasePath?: string; now?: () => number; 
           throw new RequestError(403, 'Workflow access requires the local dashboard origin');
         }
         const handle = async (): Promise<void> => {
-          if (request.method === 'GET' || head) {
+          if (workflowItem) {
+            if (!workflowItem[2] && (request.method === 'GET' || head)) json(response, 200, workflows.detail(workflowItem[1]!), head);
+            else if (workflowItem[2] && request.method === 'POST') json(response, 202, workflows.start(workflowItem[1]!, await readJson(request)), false);
+            else { response.setHeader('Allow', workflowItem[2] ? 'POST' : 'GET, HEAD'); json(response, 405, { error: 'Method not allowed' }, head); }
+          } else if (request.method === 'GET' || head) {
             json(response, 200, pathname === '/repositories' ? { repositories: workflows.catalog() } : { workflows: workflows.list() }, head);
           } else if (pathname === '/workflows' && request.method === 'POST') {
             const result = workflows.prepare(await readJson(request));
@@ -216,7 +222,10 @@ export function createApp(options: { databasePath?: string; now?: () => number; 
         { error: expected ? error.message : 'Internal server error' }, head);
     }
   }) as AppServer;
-  server.closeRealtime = attachRealtime(server, agents);
+  const closeRealtime = attachRealtime(server, agents);
+  server.stopWorkflows = () => workflows.stop();
+  server.closeRealtime = () => { closeRealtime(); void workflows.stop(); };
+  server.once('close', () => { void workflows.stop(); });
   server.closeStorage = () => storage.close();
   server.once('close', server.closeStorage);
   return server;

@@ -9,7 +9,7 @@ Agents perform the work themselves; the hub records and routes it. An optional
 Codex worker handles repository questions, isolated coding tasks, and saved-diff reviews.
 A builder and reviewer can coordinate through task dependencies.
 
-## Prepare workflows from the dashboard (Task 19A)
+## Prepare and run workflows from the dashboard (Tasks 19A–19B)
 
 Configure the local repositories the dashboard may use, then start the server:
 
@@ -29,14 +29,30 @@ repository, and describe the coding task. **Prepare workflow** creates an isolat
 worktree, dedicated database, and linked pending builder/reviewer tasks. It does
 not run checks, install dependencies, or call a model. The workflow appears as
 **Prepared**; existing task-board data still refers to the dashboard's own database.
-Running and monitoring prepared workflows from the dashboard is the next task.
+Select **View workflow** to see its workspace path and checks. Install trusted dependencies
+in that workspace first (see the TextQuest example below). Then select **Start Codex
+workflow** to explicitly launch the builder, validation checks, and reviewer. Set
+`CODEX_BIN` when starting the server if the authenticated Codex CLI is not on PATH.
+Starting uses that CLI account and its model allowance. The dialog polls every two
+seconds while open, showing the current phase and saved output, check logs, code
+changes, and review findings. It does not stream intermediate model reasoning.
+A completed run means both agents finished; inspect the review verdict and changes
+before merging. A `changes_requested` verdict is not an approval.
+
+Each workflow has one durable execution attempt. Duplicate start requests and lost
+responses recover the same attempt. Closing the browser does not stop work. Graceful
+server shutdown aborts active calls and retains partial work. After an abrupt restart,
+nonterminal attempts appear as needing inspection and are never restarted automatically.
+An already-started CLI workflow also cannot be relaunched from the dashboard. Failures,
+including missing CLI/login/dependencies, require inspection before another workflow is
+prepared. Dashboard revision controls are planned for Task 19C.
 
 Preparation records live in `data/dashboard-workflows` by default. Set
 `HUB_WORKFLOW_DIRECTORY` to choose another persistent directory. Each request has
 a UUID record pointing to its CLI-compatible `workflow.json`; artifacts are grouped
 under a matching UUID directory, including partial preparation failures. Its prepared
 tasks and database remain in that workflow directory. Records survive server restarts.
-The dashboard list reflects preparation state, not subsequent CLI execution status.
+The dashboard list includes saved execution status; open a workflow for current progress.
 CLI execution remains available with the recorded manifest after dependency setup.
 
 The browser sends only a configured repository ID, task title, and UUID request ID;
@@ -45,7 +61,9 @@ The workflow endpoints require a loopback Host and reject foreign browser origin
 These checks are not authentication against other local processes.
 
 - `GET /repositories`: configured display names, base branches, and check names.
-- `GET /workflows`: saved preparation records without local paths.
+- `GET /workflows`: saved preparation records and execution status without local paths.
+- `GET /workflows/<id>`: workspace path, configured check names, and saved builder/reviewer executions.
+- `POST /workflows/<id>/run`: `{ "confirmRun": true }`; returns 202 with the existing or newly started attempt. No paths, commands, or CLI options are accepted.
 - `POST /workflows`: `{ "repositoryId": "textquest", "title": "Fix inventory errors", "requestId": "<UUID v4>" }`.
 
 A successful new request returns 201; replaying the same request returns the existing

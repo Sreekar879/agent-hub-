@@ -108,3 +108,7 @@ summary:focus-visible,.diff-preview:focus-visible{outline:3px solid #a78bfa;outl
 .workflows-panel{margin:24px 0}.workflows-panel .panel-heading{gap:16px;flex-wrap:wrap}
 #workflow-checks{overflow-wrap:anywhere}#workflow-load-error{margin:16px}
 @media(max-width:700px){.workflows-panel .panel-heading .primary{width:100%}}
+
+#workflow-run-dialog{width:min(940px,calc(100% - 32px));max-height:88vh;overflow:auto}
+.workflow-path,.workflow-output{overflow-wrap:anywhere;white-space:pre-wrap;max-width:100%}
+#workflow-run-content pre{max-height:24rem;overflow:auto}
