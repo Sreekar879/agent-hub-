@@ -3,7 +3,9 @@ import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { RequestError } from './agents.js';
 import { parseChecks, type CheckCommand } from './validation.js';
-import { prepareWorkflow } from './workflow.js';
+import { DashboardRuns } from './dashboard-runs.js';
+import { Storage } from './storage.js';
+import { loadWorkflow, prepareWorkflow } from './workflow.js';
 
 export interface RepositoryConfig {
   id: string;
@@ -51,15 +53,17 @@ export function readRepositories(file?: string): RepositoryConfig[] {
 
 export class DashboardWorkflows {
   private readonly directory: string;
-  constructor(private readonly repositories: RepositoryConfig[], directory: string) {
+  private readonly runs: DashboardRuns;
+  constructor(private readonly repositories: RepositoryConfig[], directory: string, executable?: string) {
     this.directory = resolve(directory);
+    this.runs = new DashboardRuns(executable);
   }
   catalog() {
     return this.repositories.map(({ id, name, baseBranch, checks }) => ({ id, name, baseBranch, checks: checks.map(check => check.name) }));
   }
   private publicEntry(entry: WorkflowEntry) {
     const { manifestPath: _path, ...visible } = entry;
-    return visible;
+    return { ...visible, run: entry.manifestPath ? this.runs.status(entry.manifestPath) : null };
   }
   list() {
     let files: string[];
@@ -69,6 +73,30 @@ export class DashboardWorkflows {
       .map(file => this.publicEntry(JSON.parse(readFileSync(join(this.directory, file), 'utf8')) as WorkflowEntry))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
+  private entry(id: string): WorkflowEntry {
+    if (!uuid.test(id)) throw new RequestError(400, 'Invalid workflow ID');
+    try { return JSON.parse(readFileSync(join(this.directory, `${id}.json`), 'utf8')) as WorkflowEntry; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new RequestError(404, 'Workflow not found'); throw error; }
+  }
+  detail(id: string) {
+    const entry = this.entry(id);
+    if (!entry.manifestPath) return { workflow: this.publicEntry(entry), workspacePath: null, checks: [], builder: null, reviewer: null };
+    const manifest = loadWorkflow(entry.manifestPath);
+    const storage = new Storage(join(dirname(entry.manifestPath), 'hub.sqlite'));
+    try {
+      return { workflow: this.publicEntry(entry), workspacePath: manifest.workspacePath, checks: manifest.checks.map(check => check.name),
+        builder: storage.executions(manifest.builderTaskId).at(-1) ?? null, reviewer: storage.executions(manifest.reviewTaskId).at(-1) ?? null };
+    } finally { storage.close(); }
+  }
+  start(id: string, input: unknown) {
+    if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).length !== 1 ||
+        (input as { confirmRun?: unknown }).confirmRun !== true) throw new RequestError(400, 'Provide confirmRun: true to start Codex');
+    const entry = this.entry(id);
+    if (entry.state !== 'prepared' || !entry.manifestPath) throw new RequestError(409, 'Workflow must be prepared before starting');
+    this.runs.start(entry.manifestPath);
+    return this.detail(id);
+  }
+  stop() { return this.runs.stop(); }
   prepare(input: unknown): { workflow: Omit<WorkflowEntry, 'manifestPath'>; created: boolean } {
     if (!input || typeof input !== 'object' || Array.isArray(input)) throw new RequestError(400, 'Provide repositoryId, title and requestId');
     const value = input as Record<string, unknown>;

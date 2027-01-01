@@ -68,7 +68,7 @@ export function prepareWorkflow(options: { repoPath: string; title: string; chec
   } finally { storage.close(); }
 }
 
-function loadWorkflow(file: string): Workflow {
+export function loadWorkflow(file: string): Workflow {
   const text = readFileSync(file, 'utf8');
   if (Buffer.byteLength(text) > 131072) throw new Error('Workflow manifest is too large');
   const value = JSON.parse(text) as Workflow;
@@ -135,7 +135,7 @@ export function prepareRevision(filePath: string) {
 }
 
 /** Explicit execution uses existing coding/review workers and their durable no-replay guards. */
-export async function runWorkflow(filePath: string, options: { executable?: string; signal?: AbortSignal; log?: (message: string) => void } = {}) {
+export async function runWorkflow(filePath: string, options: { executable?: string; signal?: AbortSignal; log?: (message: string) => void; onStage?: (stage: 'builder' | 'validating' | 'reviewer') => void } = {}) {
   const file = resolve(filePath); const directory = dirname(file); const databasePath = join(directory, 'hub.sqlite');
   const workflow = loadWorkflow(file); const log = options.log ?? console.log;
   const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(390000 + workflow.checks.reduce((sum, check) => sum + check.timeoutMs, 0))])
@@ -173,8 +173,10 @@ export async function runWorkflow(filePath: string, options: { executable?: stri
     const builder = workerConfig({ HUB_URL: baseUrl, WORKER_MODE: 'code', WORKER_NAME: 'workflow-builder', WORKER_REPO: workflow.repository,
       WORKER_BASE: workflow.baseBranch, WORKER_CHECKS: JSON.stringify(workflow.checks), CODEX_BIN: executable }, ['--once']);
     const reviewer = workerConfig({ HUB_URL: baseUrl, WORKER_MODE: 'review', WORKER_NAME: 'workflow-reviewer', CODEX_BIN: executable }, ['--once']);
-    const built = await runWorker(builder, signal, { client, runner: codingRunner(builder, workflow.revision), log: message => log(`[builder] ${message}`) });
+    options.onStage?.('builder');
+    const built = await runWorker(builder, signal, { client, runner: codingRunner(builder, workflow.revision, () => options.onStage?.('validating')), log: message => log(`[builder] ${message}`) });
     if (built.processed !== 1 || built.failed) throw new Error('Builder failed; review saved validation/results and retained worktree. Reviewer remains pending.');
+    options.onStage?.('reviewer');
     const reviewed = await runWorker(reviewer, signal, { client, log: message => log(`[reviewer] ${message}`) });
     if (reviewed.processed !== 1 || reviewed.failed) throw new Error('Reviewer failed; inspect the saved execution. Builder changes are retained.');
     const build = (await client.request<{ executions: Execution[] }>(`/tasks/${workflow.builderTaskId}/executions`)).executions[0]!;

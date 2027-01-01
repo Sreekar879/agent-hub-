@@ -6,7 +6,8 @@ try {
   const { host, port } = readConfig();
   const server = createApp({ databasePath: process.env.DATABASE_PATH ?? 'data/agent-hub.sqlite',
     repositories: readRepositories(process.env.HUB_REPOSITORIES_FILE),
-    workflowDirectory: process.env.HUB_WORKFLOW_DIRECTORY ?? 'data/dashboard-workflows' });
+    workflowDirectory: process.env.HUB_WORKFLOW_DIRECTORY ?? 'data/dashboard-workflows',
+    ...(process.env.CODEX_BIN ? { codexExecutable: process.env.CODEX_BIN } : {}) });
 
   server.once('error', (error: NodeJS.ErrnoException) => {
     console.error(`Failed to start Agent Hub: ${error.code ?? error.message}`);

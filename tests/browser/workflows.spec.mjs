@@ -58,3 +58,33 @@ test('empty repository configuration explains setup and disables preparation', a
   await expect(page.locator('#workflow-setup')).toContainText('No repositories configured');
   await expect(page.locator('#open-workflow')).toBeDisabled();
 });
+
+test('starts a prepared workflow, recovers a lost response, and displays saved results on mobile', async ({ page, request }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const title = `Run fixture ${Date.now()}`;
+  const prepared = await (await request.post('/workflows', { data: { repositoryId: 'fixture', title, requestId: crypto.randomUUID() } })).json();
+  const id = prepared.workflow.id;
+  await page.goto('/');
+  await page.locator('#workflow-list article').filter({ hasText: title }).getByRole('button', { name: 'View workflow' }).click();
+  await expect(page.locator('#workflow-run-content')).toContainText('Workspace:');
+  await expect(page.locator('#start-workflow-run')).toBeEnabled();
+  await page.route(`**/workflows/${id}/run`, async route => { await route.fetch(); await route.abort(); });
+  await page.locator('#start-workflow-run').click();
+  await expect(page.locator('#start-workflow-run')).toBeDisabled();
+  await expect(page.locator('#workflow-run-status')).toContainText('Workflow completed', { timeout: 20000 });
+  await expect(page.locator('#workflow-run-content')).toContainText('Updated README. <img src=x>');
+  await expect(page.locator('#workflow-run-content img')).toHaveCount(0);
+  await page.getByText('Validation results', { exact: true }).click();
+  await expect(page.locator('#workflow-run-content')).toContainText('passed');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  const before = await page.locator('#workflow-run-content').innerText();
+  await page.route(`**/workflows/${id}`, route => route.abort());
+  await page.locator('#refresh-workflow-run').click();
+  await expect(page.locator('#workflow-run-error')).toBeVisible();
+  await expect(page.locator('#workflow-run-content')).toHaveText(before, { useInnerText: true });
+  await page.unroute(`**/workflows/${id}`);
+  await page.reload();
+  await page.locator('#workflow-list article').filter({ hasText: title }).getByRole('button', { name: 'View workflow' }).click();
+  await expect(page.locator('#workflow-run-status')).toContainText('Workflow completed');
+  await expect(page.locator('#start-workflow-run')).toBeDisabled();
+});

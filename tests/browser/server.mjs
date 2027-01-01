@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../../dist/src/server.js';
@@ -9,7 +9,9 @@ execFileSync('git', ['init', '-b', 'main', repo], { stdio: 'pipe' });
 writeFileSync(join(repo, 'README.md'), 'Browser fixture\n');
 execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'pipe' });
 execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', 'fixture'], { cwd: repo, stdio: 'pipe' });
-const server = createApp({ workflowDirectory: join(root, 'workflows'), repositories: [{ id: 'fixture', name: 'Example repository', path: repo, baseBranch: 'main', checks: [{ name: 'Unit tests', command: process.execPath, args: ['-e', 'process.exit(99)'], timeoutMs: 1000 }] }] });
+const executable = join(root, 'cli.mjs');
+writeFileSync(executable, readFileSync(new URL('../fixtures/workflow-cli.mjs', import.meta.url)), { mode: 0o755 });
+const server = createApp({ codexExecutable: executable, workflowDirectory: join(root, 'workflows'), repositories: [{ id: 'fixture', name: 'Example repository', path: repo, baseBranch: 'main', checks: [{ name: 'Unit tests', command: process.execPath, args: ['-e', "setTimeout(() => { require('node:assert/strict').match(require('node:fs').readFileSync('README.md','utf8'), /Updated by controlled/); }, 600)"], timeoutMs: 1000 }] }] });
 server.listen(3017, '127.0.0.1');
-const stop = () => { server.closeRealtime(); server.closeAllConnections(); server.close(() => { rmSync(root, { recursive: true, force: true }); }); };
+const stop = async () => { await server.stopWorkflows(); server.closeRealtime(); server.closeAllConnections(); server.close(() => { rmSync(root, { recursive: true, force: true }); }); };
 process.once('SIGTERM', stop); process.once('SIGINT', stop);

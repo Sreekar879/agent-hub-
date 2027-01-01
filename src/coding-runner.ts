@@ -31,7 +31,7 @@ function bounded(text: string, limit: number): string {
 }
 
 /** One model invocation per task, with a durable local result before HTTP reporting. */
-export function codingRunner(config: WorkerConfig, revision?: { changes: Changes; review: Review }): Runner {
+export function codingRunner(config: WorkerConfig, revision?: { changes: Changes; review: Review }, onValidation?: () => void): Runner {
   return {
     async prepare(signal) {
       // Validate the source before claiming an assignment, without creating a worktree.
@@ -78,6 +78,7 @@ export function codingRunner(config: WorkerConfig, revision?: { changes: Changes
         };
         verify();
         record.status = 'validating';
+        onValidation?.();
         save();
         record.validation = await runValidation(config.checks, workspace.path, signal, (value) => {
           record.validation = value;
